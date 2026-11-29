@@ -75,19 +75,32 @@ public final class MicrophoneCapture: VoiceCapture, @unchecked Sendable {
 
     private func installTap() throws {
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceCaptureError.noInput }
-        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(VoiceProtocol.sampleRate), channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: format, to: target) else { throw VoiceCaptureError.failed }
-        converter.downmix = true
-        let resampler = Resampler(converter: converter, target: target)
+        let hardwareFormat = input.inputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else { throw VoiceCaptureError.noInput }
+        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(VoiceProtocol.sampleRate), channels: 1, interleaved: true) else { throw VoiceCaptureError.failed }
+        let resampler = Resampler(target: target)
         let sink = sink
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+        let consume: @Sendable (AVAudioPCMBuffer) -> Void = { buffer in
             let pcm = resampler.convert(buffer)
             guard !pcm.isEmpty else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { sink.samples(pcm) }
             }
+        }
+        // The output bus can still report the previous format after a route change.
+        // Let the engine choose the tap format and convert the buffers it delivers.
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, *) {
+            let bufferSize = AVAudioFrameCount((hardwareFormat.sampleRate / 10).rounded(.up))
+            try input.installAudioTap(onBus: 0, bufferSize: bufferSize, format: nil) { buffer, _ in
+                consume(AVAudioPCMBuffer(copying: buffer))
+            }
+            tapInstalled = true
+            return
+        }
+        #endif
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
+            consume(buffer)
         }
         tapInstalled = true
     }
@@ -164,17 +177,22 @@ public final class MicrophoneCapture: VoiceCapture, @unchecked Sendable {
 }
 
 private final class Resampler: @unchecked Sendable {
-    private let converter: AVAudioConverter
     private let target: AVAudioFormat
+    private var converter: AVAudioConverter?
 
-    init(converter: AVAudioConverter, target: AVAudioFormat) {
-        self.converter = converter
+    init(target: AVAudioFormat) {
         self.target = target
     }
 
     func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
-        guard buffer.frameLength > 0, buffer.format.sampleRate > 0 else { return [] }
-        let ratio = target.sampleRate / buffer.format.sampleRate
+        let format = buffer.format
+        guard buffer.frameLength > 0, format.sampleRate > 0, format.channelCount > 0 else { return [] }
+        if converter?.inputFormat != format {
+            converter = AVAudioConverter(from: format, to: target)
+            converter?.downmix = true
+        }
+        guard let converter else { return [] }
+        let ratio = target.sampleRate / format.sampleRate
         let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 64
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return [] }
         var pending: AVAudioPCMBuffer? = buffer
