@@ -3,6 +3,7 @@ import { VoiceSession } from '../client/session.js';
 import { MemoryVoiceStore } from '../client/store.js';
 import { IndexedDbVoiceStore } from '../client/web/idb-store.js';
 import { webCapture } from '../client/web/capture.js';
+import { sharedVoiceStandby } from '../client/standby.js';
 let sharedStore;
 export function defaultVoiceStore() {
     sharedStore ??= IndexedDbVoiceStore.available() ? new IndexedDbVoiceStore() : new MemoryVoiceStore();
@@ -63,12 +64,19 @@ export function useVoiceInput(config) {
         await c.onText(out, { raw: text, tidied, session: session.id, mode, ...(stoppedBy ? { stoppedBy } : {}) });
         await session.markInserted();
     }, [patch]);
+    const token = useCallback(() => configRef.current.token?.(), []);
+    useEffect(() => {
+        if (!config.standbyAccount)
+            return;
+        return sharedVoiceStandby(config.url, config.standbyAccount, token).hold();
+    }, [config.url, config.standbyAccount, token]);
     const begin = useCallback((mode) => {
         if (sessionRef.current)
             return sessionRef.current;
         const c = configRef.current;
         clearTimeout(noticeTimer.current);
         const session = new VoiceSession({
+            ...(c.standbyAccount ? { standby: sharedVoiceStandby(c.url, c.standbyAccount, token) } : {}),
             url: c.url,
             languages: c.languages,
             target: c.target,
@@ -115,7 +123,7 @@ export function useVoiceInput(config) {
         });
         void session.start(mode);
         return session;
-    }, [close, deliver, showNotice]);
+    }, [close, deliver, showNotice, token]);
     const finish = useCallback(() => sessionRef.current?.finish(), []);
     const cancel = useCallback(() => {
         const session = sessionRef.current;

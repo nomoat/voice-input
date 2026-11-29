@@ -15,12 +15,12 @@ import org.junit.runners.Parameterized
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(Parameterized::class)
-class SessionConformanceTest(private val name: String, private val steps: JSONArray) {
+class SessionConformanceTest(private val name: String, private val steps: JSONArray, private val standby: Boolean) {
     companion object {
         @JvmStatic
         @Parameterized.Parameters(name = "{0}")
         fun scenarios(): List<Array<Any>> = Conformance.json("session.json").getJSONArray("scenarios").objects().map {
-            arrayOf(it.getString("name"), it.getJSONArray("steps"))
+            arrayOf(it.getString("name"), it.getJSONArray("steps"), it.optBoolean("standby"))
         }
 
         fun mode(wire: String): VoiceMode = VoiceMode.entries.first { it.wire == wire }
@@ -31,6 +31,10 @@ class SessionConformanceTest(private val name: String, private val steps: JSONAr
         val store = MemoryVoiceStore()
         val sockets = FakeSockets()
         val microphone = FakeMicrophone()
+        // A scenario with "standby" holds a standby socket from the start, as a visible composer does.
+        val warm = if (standby) VoiceStandby("wss://test", { "secret" }, sockets, backgroundScope) else null
+        val release = warm?.hold()
+        runCurrent()
         val session = VoiceSession(
             VoiceSessionOptions(
                 url = "wss://test",
@@ -39,6 +43,7 @@ class SessionConformanceTest(private val name: String, private val steps: JSONAr
                 target = "t",
                 capture = microphone,
                 socket = sockets,
+                standby = warm,
                 scope = backgroundScope,
             ),
         )
@@ -80,6 +85,7 @@ class SessionConformanceTest(private val name: String, private val steps: JSONAr
                 }
                 step.has("server") -> sockets.last.server(step.getJSONObject("server").toString())
                 step.has("sent") -> {
+                    settle()
                     val expected = step.getJSONObject("sent")
                     val sent = sockets.last.json.drop(checked)
                     val match = sent.indexOfFirst { m -> expected.keys().asSequence().all { k -> m.opt(k)?.toString() == expected.opt(k)?.toString() } }
@@ -93,6 +99,8 @@ class SessionConformanceTest(private val name: String, private val steps: JSONAr
             }
         }
         session.abandon()
+        release?.invoke()
+        warm?.close()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -105,6 +113,8 @@ class SessionConformanceTest(private val name: String, private val steps: JSONAr
         if (e.has("elapsedMs")) assertEquals("$where elapsedMs", e.getLong("elapsedMs"), state.elapsedMs)
         if (e.has("failure")) assertEquals("$where failure", e.getString("failure"), state.failure?.wire)
         if (e.has("sentFrames")) assertEquals("$where sentFrames", e.getInt("sentFrames"), sockets.last.frames)
+        if (e.has("sockets")) assertEquals("$where sockets", e.getInt("sockets"), sockets.all.size)
+        if (e.has("socketOpen")) assertEquals("$where socketOpen", e.getBoolean("socketOpen"), !sockets.last.closed)
         if (e.has("storedFrames")) assertEquals("$where storedFrames", e.getInt("storedFrames"), store.frames[session.id]?.size ?: 0)
         if (e.has("journal")) assertEquals("$where journal", e.getJSONArray("journal").strings(), store.journals[session.id]?.map { it.t } ?: emptyList<String>())
         if (e.has("result")) {

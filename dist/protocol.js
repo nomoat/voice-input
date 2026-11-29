@@ -21,6 +21,14 @@ export function parseClientMessage(raw) {
         return { type: 'cancel' };
     if (m.type === 'finish')
         return isInt(m.endMs) ? { type: 'finish', endMs: m.endMs } : null;
+    if (m.type === 'auth') {
+        if (m.v !== PROTOCOL_VERSION)
+            return null;
+        const auth = { type: 'auth', v: PROTOCOL_VERSION };
+        if (typeof m.token === 'string' && m.token.length <= 8192)
+            auth.token = m.token;
+        return auth;
+    }
     if (m.type !== 'start')
         return null;
     if (m.v !== PROTOCOL_VERSION)
@@ -37,6 +45,8 @@ export function parseClientMessage(raw) {
         start.token = m.token;
     if (typeof m.surface === 'string' && /^[a-z0-9_-]{1,32}$/.test(m.surface))
         start.surface = m.surface;
+    if (isInt(m.waitMs) && m.waitMs <= 600_000)
+        start.waitMs = m.waitMs;
     return start;
 }
 export function parseServerEvent(raw) {
@@ -51,6 +61,8 @@ export function parseServerEvent(raw) {
         return null;
     const e = value;
     switch (e.type) {
+        case 'authed':
+            return { type: 'authed' };
         case 'ready':
             return { type: 'ready', maxMs: isInt(e.maxMs, 1) ? e.maxMs : MAX_SESSION_MS };
         case 'interim':

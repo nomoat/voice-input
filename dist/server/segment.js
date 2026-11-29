@@ -81,6 +81,8 @@ export class Segment extends EventEmitter {
         }
         this.provider = provider;
         this.options.onProvider?.(spec.name, this.attempt);
+        const began = Date.now();
+        const attempt = this.attempt;
         const current = () => !this.settled && this.provider === provider;
         provider.on('error', () => {
             if (current())
@@ -91,6 +93,7 @@ export class Segment extends EventEmitter {
                 return;
             clearTimeout(this.timer);
             this.providerReady = true;
+            this.options.onConnected?.(Date.now() - began, attempt);
             this.pump();
         });
         provider.on('transcript', (result) => {

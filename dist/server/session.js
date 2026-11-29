@@ -22,10 +22,13 @@ export class RelaySession {
     sending = Promise.resolve();
     unsent = 0;
     formatting = new Set();
+    firstFrame;
+    voiceAt;
     stats = { frames: 0, segments: 0, failovers: 0, providers: [], outcome: 'closed' };
     constructor(options) {
         this.options = options;
         this.frame = options.start.fromMs / FRAME_MS;
+        this.firstFrame = this.frame;
         this.nextSeg = options.start.nextSeg;
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         this.maxMs = options.maxMs ?? MAX_SESSION_MS;
@@ -54,6 +57,10 @@ export class RelaySession {
             return;
         }
         const state = this.pause.update(frameRms(data));
+        if (state.voice && this.voiceAt === undefined) {
+            this.voiceAt = Date.now();
+            this.stats.voiceMs = (this.frame - this.firstFrame) * FRAME_MS;
+        }
         if (!this.current)
             this.current = this.newSegment();
         this.current.append(data, state.voice);
@@ -104,12 +111,18 @@ export class RelaySession {
                 if (!this.stats.providers.includes(name))
                     this.stats.providers.push(name);
             },
+            onConnected: (ms) => {
+                this.stats.connectMs ??= ms;
+            },
         });
         this.open.set(seg, segment);
         this.stats.segments++;
         segment.on('interim', (text) => {
-            if (!this.closed)
-                this.options.send({ type: 'interim', seg, text });
+            if (this.closed)
+                return;
+            if (text && this.voiceAt !== undefined)
+                this.stats.firstTextMs ??= Date.now() - this.voiceAt;
+            this.options.send({ type: 'interim', seg, text });
         });
         segment.on('commit', ({ text, endFrame, provider }) => {
             if (this.closed)

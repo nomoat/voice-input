@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { displayText, insertText, joinText } from '../src/text.js';
 import { move, press, release, type PressTrack } from '../src/client/gesture.js';
-import { MemoryVoiceStore, VoiceSession, type CaptureSink, type SocketLike, type VoiceMode, type VoiceResult } from '../src/client/index.js';
+import { MemoryVoiceStore, VoiceSession, VoiceStandby, type CaptureSink, type SocketLike, type VoiceMode, type VoiceResult } from '../src/client/index.js';
 
 const text = JSON.parse(readFileSync(new URL('../conformance/text.json', import.meta.url), 'utf8'));
 const session = JSON.parse(readFileSync(new URL('../conformance/session.json', import.meta.url), 'utf8'));
@@ -56,13 +56,17 @@ describe('conformance: session', () => {
       let result: VoiceResult | null | undefined;
       let frame = 0;
       let checked = 0;
+      const socket = () => {
+        const ws = new FakeSocket();
+        sockets.push(ws);
+        return ws;
+      };
+      // A scenario with "standby" holds a standby socket from the start, as a visible composer does.
+      const standby = scenario.standby ? new VoiceStandby({ url: 'wss://test', token: () => 'secret', socket }) : undefined;
+      const release = standby?.hold();
       const s = new VoiceSession({
-        url: 'wss://test', languages: ['zh-CN'], target: 't', store,
-        socket: () => {
-          const ws = new FakeSocket();
-          sockets.push(ws);
-          return ws;
-        },
+        url: 'wss://test', languages: ['zh-CN'], target: 't', store, socket,
+        ...(standby ? { standby } : {}),
         capture: async (k) => {
           sink = k;
           return { stop: () => undefined };
@@ -101,6 +105,7 @@ describe('conformance: session', () => {
         else if (step.do === 'cancel') s.cancel();
         else if (step.server) ws().onmessage?.({ data: JSON.stringify(step.server) });
         else if (step.sent) {
+          await settle();
           const sent = ws().json.slice(checked);
           const match = sent.findIndex((m) => Object.entries(step.sent).every(([k, v]) => m[k] === v));
           expect(match, `sent ${JSON.stringify(step.sent)} in ${JSON.stringify(sent)}`).toBeGreaterThanOrEqual(0);
@@ -114,9 +119,13 @@ describe('conformance: session', () => {
           if ('storedFrames' in e) expect(store.frames.get(s.id)?.size ?? 0).toBe(e.storedFrames);
           if ('journal' in e) expect((store.journals.get(s.id) ?? []).map((r) => r.t)).toEqual(e.journal);
           if ('result' in e) expect(result === null ? null : result?.text).toEqual(e.result);
+          if ('sockets' in e) expect(sockets.length).toBe(e.sockets);
+          if ('socketOpen' in e) expect(ws().readyState === 1).toBe(e.socketOpen);
         }
       }
       s.abandon();
+      release?.();
+      standby?.close();
     });
   }
 });

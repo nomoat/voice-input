@@ -13,6 +13,7 @@ import com.nomoat.voiceinput.VoiceResult
 import com.nomoat.voiceinput.VoiceSession
 import com.nomoat.voiceinput.VoiceSessionOptions
 import com.nomoat.voiceinput.VoiceSocketFactory
+import com.nomoat.voiceinput.VoiceStandby
 import com.nomoat.voiceinput.VoiceState
 import com.nomoat.voiceinput.VoiceStop
 import com.nomoat.voiceinput.VoiceStore
@@ -53,6 +54,12 @@ data class VoiceInputConfig(
     val capture: CaptureFactory? = null,
     val socket: VoiceSocketFactory? = null,
     val keepAlive: Boolean = true,
+    /**
+     * The signed-in account (its id). When set, a socket signed in as this account waits while the
+     * controller lives and the app is in the foreground, so a press starts listening at once. A
+     * different account closes the old socket. Leave null while signed out.
+     */
+    val standbyAccount: String? = null,
 )
 
 enum class VoiceNotice { Empty, Microphone, Unauthorized, Rejected, Limit, Silence, Pending }
@@ -98,6 +105,10 @@ class VoiceInputController(
     private val environment: VoiceEnvironment,
 ) {
     var config: VoiceInputConfig = config
+        set(value) {
+            field = value
+            syncStandby()
+        }
     var strings: VoiceStrings = englishVoiceStrings
 
     private val mutableView = MutableStateFlow(VoiceInputView())
@@ -111,6 +122,32 @@ class VoiceInputController(
     private var noticeJob: Job? = null
     private var delivering = false
     private var keptAlive = false
+    private var standby: VoiceStandby? = null
+    private var standbyRelease: (() -> Unit)? = null
+    private var standbyAccount: String? = null
+
+    init {
+        syncStandby()
+    }
+
+    private fun syncStandby() {
+        val c = config
+        val account = c.standbyAccount?.takeIf { it.isNotEmpty() }
+        val current = standby
+        if (current != null && account == standbyAccount) {
+            current.url = c.url
+            current.token = c.token
+            return
+        }
+        standbyRelease?.invoke()
+        standbyRelease = null
+        standby = null
+        standbyAccount = account
+        if (account == null) return
+        val shared = VoiceStandby.shared(account, c.url, c.token, c.socket ?: environment.socket, environment.sessionScope)
+        standby = shared
+        standbyRelease = shared.hold()
+    }
 
     fun begin(mode: VoiceMode = VoiceMode.Undecided): VoiceSession? {
         session?.let { existing ->
@@ -131,6 +168,7 @@ class VoiceInputController(
                 token = c.token,
                 capture = c.capture ?: environment.capture,
                 socket = c.socket ?: environment.socket,
+                standby = standby,
                 maxMs = c.maxMs,
                 scope = environment.sessionScope,
             ),
@@ -187,7 +225,12 @@ class VoiceInputController(
         mutableView.value = VoiceInputView()
     }
 
+    fun onForeground() {
+        standby?.resume()
+    }
+
     fun onBackground() {
+        standby?.suspend()
         val s = session ?: return
         val state = s.state.value
         if (!state.phase.capturing) return
@@ -195,6 +238,9 @@ class VoiceInputController(
     }
 
     fun dispose() {
+        standbyRelease?.invoke()
+        standbyRelease = null
+        standby = null
         noticeJob?.cancel()
         stateJob?.cancel()
         stateJob = null

@@ -6,6 +6,8 @@ export interface SegmentOptions {
     providers: ProviderSpec[];
     context: ProviderContext;
     onProvider?: (name: string, attempt: number) => void;
+    /** A speech service accepted audio, `ms` after this attempt began to connect. */
+    onConnected?: (ms: number, attempt: number) => void;
 }
 export declare class Segment extends EventEmitter {
     private readonly options;

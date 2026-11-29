@@ -18,8 +18,9 @@ speech service directly.
 
 | Message | Meaning |
 |---|---|
-| `{"type":"start","v":1,"session":"<id>","token":"…","languages":["zh-CN"],"surface":"screenplay","fromMs":0,"nextSeg":0}` | First message. Opens or resumes a session. `token` is the host app's credential; it never goes in the URL. `surface` names the screen (for metrics). On resume, `fromMs` and `nextSeg` come from the journal (below). |
-| binary frame | 100 ms of audio, in order. Send only after `ready`. |
+| `{"type":"auth","v":1,"token":"…"}` | First message of a standby socket (below). Signs in once; opens no session. |
+| `{"type":"start","v":1,"session":"<id>","token":"…","languages":["zh-CN"],"surface":"screenplay","fromMs":0,"nextSeg":0}` | First message. Opens or resumes a session. `token` is the host app's credential; it never goes in the URL. `surface` names the screen (for metrics). On resume, `fromMs` and `nextSeg` come from the journal (below). Optional `waitMs`: client time from the press (or the reconnect) until this message was sent, for metrics. On a standby socket, `token` is left out. |
+| binary frame | 100 ms of audio, in order. Send only after `ready`, except on a standby socket: there, audio may follow `start` at once. |
 | `{"type":"finish","endMs":192300}` | No more audio. Sent after the last frame. |
 | `{"type":"cancel"}` | Drop the session. |
 
@@ -27,6 +28,7 @@ speech service directly.
 
 | Message | Meaning |
 |---|---|
+| `{"type":"authed"}` | The standby socket is signed in. Send `start` whenever the person speaks. |
 | `{"type":"ready","maxMs":1200000}` | Authenticated. Audio can flow. |
 | `{"type":"interim","seg":7,"text":"…"}` | Current guess for segment 7. Replaces the earlier guess for that segment. |
 | `{"type":"commit","seg":7,"text":"…","startMs":181000,"endMs":192300}` | Final text for segment 7. Segments are contiguous: `startMs` of segment n+1 equals `endMs` of segment n. Commits can arrive out of order. The server may have cleaned the text (see Segment clean-up); interim text is never cleaned. |
@@ -35,6 +37,36 @@ speech service directly.
 | `{"type":"error","code":"…","retryable":true}` | `unauthorized`, `forbidden` (signed in but not allowed, for example no AI consent), `bad_request`, `limit`, `providers_unavailable`, `timeout`, `server`. The server closes the socket after an error. |
 
 The speech service in use is never sent to the client.
+
+## Standby socket
+
+A client keeps one socket signed in before the press, so a press costs no
+token, no TCP/TLS handshake and no sign-in round trip: the person sees
+`Listening` at once.
+
+1. While a composer is on screen and the app is in the foreground, the client
+   opens a socket and sends `auth`. The server signs in with the token once
+   and replies `authed`, or `error` (`unauthorized`, `forbidden`, `limit`) and
+   closes. A refused client does not retry until the next session is
+   accepted or the app comes back. The server pings every 20 s; nothing else
+   flows while the socket waits.
+2. On the press, the client sends `start` (no token) and the spooled audio at
+   once. The server answers `ready` within one round trip. Events before that
+   `ready` belong to an earlier session on the socket; the client ignores
+   them. With no `ready` within 3 s the client treats the socket as dead and
+   reconnects; the spool resends the audio, so no words are lost.
+3. After `done` or `cancel` the socket waits again for the next `start`. After
+   an `error` the server closes it.
+
+The sign-in stays valid for the socket, whatever the token's own expiry. The
+person's settings do not: before each session the server can read them again
+(languages, speech choice, consent) without the token, and refuse with
+`forbidden` or `unauthorized`. The server closes a standby socket `standbyMs` (default 30 min) after it signed
+in, at its next idle moment, and the client signs in again in the
+background; a running session is never cut. A user has at most
+`standbyPerUser` (default 4) standby sockets; a new one replaces the oldest
+idle one, which gets `limit`. A client keeps its standby signed in as one
+account and closes it when the account changes or signs out.
 
 ## Flow control
 

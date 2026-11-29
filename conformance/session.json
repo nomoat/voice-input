@@ -118,6 +118,43 @@
         { "sent": { "type": "cancel" } },
         { "expect": { "phase": "cancelled", "storedFrames": 0, "journal": ["start", "discarded"], "result": null } }
       ]
+    },
+    {
+      "name": "a standby socket starts at once, sends audio before ready and stays open after done",
+      "standby": true,
+      "steps": [
+        { "do": "open" },
+        { "sent": { "type": "auth" } },
+        { "server": { "type": "authed" } },
+        { "do": "start", "mode": "handsFree" },
+        { "sent": { "type": "start", "fromMs": 0, "nextSeg": 0 } },
+        { "expect": { "phase": "recording", "connection": "online", "sockets": 1 } },
+        { "do": "frames", "count": 5 },
+        { "expect": { "sentFrames": 5 } },
+        { "server": { "type": "interim", "seg": 0, "text": "earlier session" } },
+        { "expect": { "interim": "" } },
+        { "server": { "type": "ready", "maxMs": 1200000 } },
+        { "server": { "type": "interim", "seg": 0, "text": "你好" } },
+        { "expect": { "interim": "你好" } },
+        { "do": "finish" },
+        { "sent": { "type": "finish", "endMs": 500 } },
+        { "server": { "type": "commit", "seg": 0, "text": "你好。", "startMs": 0, "endMs": 500 } },
+        { "server": { "type": "done", "nextSeg": 1 } },
+        { "expect": { "phase": "done", "result": "你好。", "sockets": 1, "socketOpen": true } }
+      ]
+    },
+    {
+      "name": "cancel on a standby socket keeps the socket for the next press",
+      "standby": true,
+      "steps": [
+        { "do": "open" },
+        { "server": { "type": "authed" } },
+        { "do": "start", "mode": "hold" },
+        { "do": "frames", "count": 3 },
+        { "do": "cancel" },
+        { "sent": { "type": "cancel" } },
+        { "expect": { "phase": "cancelled", "result": null, "sockets": 1, "socketOpen": true } }
+      ]
     }
   ]
 }

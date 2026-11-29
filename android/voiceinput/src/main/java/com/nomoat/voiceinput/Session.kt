@@ -107,6 +107,8 @@ data class VoiceSessionOptions(
     val token: (suspend () -> String?)? = null,
     val capture: CaptureFactory? = null,
     val socket: VoiceSocketFactory = OkHttpVoiceSocket.Factory(),
+    /** A socket signed in before the press. Without one, each session connects and signs in after the press. */
+    val standby: VoiceStandby? = null,
     val maxMs: Long = MAX_SESSION_MS,
     val silenceFinishMs: Long = 180_000,
     val now: () -> Long = System::currentTimeMillis,
@@ -143,6 +145,10 @@ class VoiceSession(private val options: VoiceSessionOptions) {
     private val segments = HashMap<Int, SegmentText>()
 
     private var ws: VoiceSocket? = null
+    private var warmSocket: StandbySocket? = null
+    private var confirmed = false
+    private var serverDone = false
+    private var connectAt = 0L
     private var wsGeneration = 0L
     private var ready = false
     private var sent = 0
@@ -232,7 +238,7 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         finishRequested = true
         if (recorded == 0) {
             update { it.copy(phase = VoicePhase.Done, level = 0f, stoppedBy = stoppedBy ?: it.stoppedBy) }
-            closeSocket()
+            closeSocket(reuse = true)
             write { it.remove(id) }
             settled.complete(VoiceResult(id, ""))
             return
@@ -249,9 +255,7 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         if (phase == VoicePhase.Done || phase == VoicePhase.Cancelled) return
         stopCapture()
         clearTimers()
-        val socket = ws
-        if (socket != null && ready) runCatching { socket.send(cancelMessage()) }
-        closeSocket()
+        closeSocket(reuse = true)
         flushFrames()
         frames.clear()
         val at = now()
@@ -360,6 +364,9 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         ackedMs = sent.toLong() * FRAME_MS
         finishSent = false
         ready = false
+        confirmed = false
+        serverDone = false
+        connectAt = now()
         val text = text()
         update {
             it.copy(
@@ -374,6 +381,20 @@ class VoiceSession(private val options: VoiceSessionOptions) {
     }
 
     private suspend fun open(fromMs: Long, nextSeg: Int) {
+        val standby = options.standby
+        if (standby != null) {
+            val warm = standby.acquire()
+            if (warm != null) {
+                val used = synchronized(lock) {
+                    if (isOver() || ws != null) false else {
+                        adopt(warm, fromMs, nextSeg)
+                        true
+                    }
+                }
+                if (!used) standby.release(warm)
+                return
+            }
+        }
         val token = try {
             options.token?.invoke()
         } catch (e: CancellationException) {
@@ -384,26 +405,8 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         synchronized(lock) {
             if (isOver() || ws != null) return
             val generation = ++wsGeneration
-            val start = startMessage(id, token, options.languages, options.surface, fromMs, nextSeg)
-            val listener = object : VoiceSocketListener {
-                override fun onOpen() {
-                    synchronized(lock) {
-                        val socket = ws
-                        if (generation == wsGeneration && socket != null) runCatching { socket.send(start) }
-                    }
-                }
-
-                override fun onMessage(text: String) {
-                    synchronized(lock) {
-                        if (generation == wsGeneration && ws != null) parseServerEvent(text)?.let { event(it) }
-                    }
-                }
-
-                override fun onClosed() {
-                    synchronized(lock) {
-                        if (generation == wsGeneration && ws != null) dropped()
-                    }
-                }
+            val listener = listener(generation) { socket ->
+                runCatching { socket.send(startMessage(id, token, options.languages, options.surface, fromMs, nextSeg, now() - connectAt)) }
             }
             val socket = try {
                 options.socket.connect(options.url, listener)
@@ -419,12 +422,58 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         }
     }
 
+    private fun listener(generation: Long, opened: (VoiceSocket) -> Unit = {}): VoiceSocketListener = object : VoiceSocketListener {
+        override fun onOpen() {
+            synchronized(lock) {
+                val socket = ws
+                if (generation == wsGeneration && socket != null) opened(socket)
+            }
+        }
+
+        override fun onMessage(text: String) {
+            synchronized(lock) {
+                if (generation == wsGeneration && ws != null) parseServerEvent(text)?.let { event(it) }
+            }
+        }
+
+        override fun onClosed() {
+            synchronized(lock) {
+                if (generation == wsGeneration && ws != null) dropped()
+            }
+        }
+    }
+
+    // A standby socket is already signed in: send start and the audio at once, without waiting for ready.
+    private fun adopt(warm: StandbySocket, fromMs: Long, nextSeg: Int) {
+        val generation = ++wsGeneration
+        val socket = warm.socket
+        ws = socket
+        warmSocket = warm
+        warm.relay.target = listener(generation)
+        connectJob = scope.launch {
+            delay(WARM_CONFIRM_MS)
+            synchronized(lock) { if (ws === socket && !confirmed) dropped() }
+        }
+        if (!socket.send(startMessage(id, null, options.languages, options.surface, fromMs, nextSeg, now() - connectAt))) {
+            dropped()
+            return
+        }
+        ready = true
+        update { it.copy(connection = VoiceConnection.Online, phase = if (it.phase == VoicePhase.Pending) VoicePhase.Finishing else it.phase) }
+        pump()
+    }
+
     private fun event(event: ServerEvent) {
+        // Until the ready that answers our start, the socket may still carry an earlier session's events.
+        if (!confirmed && event !is ServerEvent.Ready && event !is ServerEvent.Error) return
         when (event) {
+            ServerEvent.Authed -> Unit
             is ServerEvent.Ready -> {
                 connectJob?.cancel()
                 ready = true
+                confirmed = true
                 attempt = 0
+                if (warmSocket == null) options.standby?.poke()
                 update { it.copy(connection = VoiceConnection.Online, phase = if (it.phase == VoicePhase.Pending) VoicePhase.Finishing else it.phase) }
                 pump()
             }
@@ -447,7 +496,10 @@ class VoiceSession(private val options: VoiceSessionOptions) {
                 ackedMs = max(ackedMs, event.ms)
                 pump()
             }
-            is ServerEvent.Done -> complete()
+            is ServerEvent.Done -> {
+                serverDone = true
+                complete()
+            }
             is ServerEvent.Error -> {
                 if (event.code == "unauthorized") {
                     unauthorized++
@@ -469,7 +521,7 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         if (mutableState.value.phase == VoicePhase.Done) return
         stopCapture()
         clearTimers()
-        closeSocket()
+        closeSocket(reuse = true)
         val at = now()
         val text = committedText(committed)
         if (text.isBlank()) write { it.remove(id) } else write { it.append(id, JournalRecord.Complete(at)) }
@@ -481,10 +533,16 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         connectJob?.cancel()
         pumpJob?.cancel()
         val old = ws
+        val warm = warmSocket
         ws = null
+        warmSocket = null
         wsGeneration++
         ready = false
         if (old != null) runCatching { old.close(1000) }
+        if (warm != null) {
+            warm.relay.target = null
+            options.standby?.release(null)
+        }
         if (isOver()) return
         segments.keys.removeAll { !committed.containsKey(it) }
         val text = text()
@@ -558,13 +616,25 @@ class VoiceSession(private val options: VoiceSessionOptions) {
         if (c != null) runCatching { c.stop() }
     }
 
-    private fun closeSocket() {
+    // `reuse`: the session ended normally (done, cancel, nothing recorded), so a standby socket goes back for the next press.
+    private fun closeSocket(reuse: Boolean = false) {
         val old = ws
+        val warm = warmSocket
+        val started = ready
         ws = null
+        warmSocket = null
         wsGeneration++
         ready = false
         connectJob?.cancel()
-        if (old != null) runCatching { old.close(1000) }
+        if (old == null) return
+        if (reuse && started && !serverDone) runCatching { old.send(cancelMessage()) }
+        if (warm != null) warm.relay.target = null
+        if (warm != null && reuse) {
+            options.standby?.release(warm)
+            return
+        }
+        runCatching { old.close(1000) }
+        if (warm != null) options.standby?.release(null)
     }
 
     private fun clearTimers() {
@@ -601,6 +671,8 @@ class VoiceSession(private val options: VoiceSessionOptions) {
     companion object {
         private val BACKOFF_MS = longArrayOf(500, 1_000, 2_000, 4_000, 8_000, 10_000)
         private const val CONNECT_TIMEOUT_MS = 10_000L
+        // A standby socket answers `start` within one round trip; a silent one is dead.
+        private const val WARM_CONFIRM_MS = 3_000L
         private const val VOICE_RMS = 200.0
         private const val QUEUE_LIMIT_BYTES = 256 * 1024L
         private const val PUMP_RETRY_MS = 50L

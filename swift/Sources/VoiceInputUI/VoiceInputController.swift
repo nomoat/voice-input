@@ -56,6 +56,10 @@ public final class VoiceInputController {
         public var socket: VoiceSocketFactory
         public var maxMs: Int?
         public var finishHoldInBackground: Bool
+        /// The signed-in account (its id). When set, a socket signed in as this account waits while the
+        /// controller lives and the app is active, so a press starts listening at once. A different
+        /// account closes the old socket. Leave nil while signed out.
+        public var standbyAccount: String?
 
         public init(
             endpoint: @escaping VoiceEndpointProvider,
@@ -70,7 +74,8 @@ public final class VoiceInputController {
             capture: VoiceCaptureFactory? = VoiceInputController.defaultCapture,
             socket: @escaping VoiceSocketFactory = URLSessionVoiceSocket.factory,
             maxMs: Int? = nil,
-            finishHoldInBackground: Bool = true
+            finishHoldInBackground: Bool = true,
+            standbyAccount: String? = nil
         ) {
             self.endpoint = endpoint
             self.languages = languages
@@ -85,6 +90,7 @@ public final class VoiceInputController {
             self.socket = socket
             self.maxMs = maxMs
             self.finishHoldInBackground = finishHoldInBackground
+            self.standbyAccount = standbyAccount
         }
     }
 
@@ -104,6 +110,7 @@ public final class VoiceInputController {
     public var configuration: Configuration {
         didSet {
             if oldValue.target != configuration.target { refreshRecoverable() }
+            syncStandby()
         }
     }
     public private(set) var view = VoiceInputView() {
@@ -125,11 +132,31 @@ public final class VoiceInputController {
     @ObservationIgnored private var delivering = false
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private let observers = ObserverBag()
+    @ObservationIgnored private var standby: VoiceStandby?
+    @ObservationIgnored private var standbyHold: VoiceStandbyHold?
+    @ObservationIgnored private var standbyAccount: String?
 
     public init(configuration: Configuration) {
         self.configuration = configuration
         observeApplication()
         refreshRecoverable()
+        syncStandby()
+    }
+
+    private func syncStandby() {
+        let account = configuration.standbyAccount.flatMap { $0.isEmpty ? nil : $0 }
+        if let standby, account == standbyAccount {
+            standby.update(endpoint: configuration.endpoint)
+            return
+        }
+        standbyHold?.release()
+        standbyHold = nil
+        standby = nil
+        standbyAccount = account
+        guard let account else { return }
+        let shared = VoiceStandby.shared(account: account, endpoint: configuration.endpoint, socket: configuration.socket)
+        standby = shared
+        standbyHold = shared.hold()
     }
 
     public func refreshRecoverable() {
@@ -180,6 +207,7 @@ public final class VoiceInputController {
             store: c.store,
             capture: c.capture,
             socket: c.socket,
+            standby: standby,
             maxMs: c.maxMs ?? VoiceProtocol.maxSessionMs
         ))
         self.session = session
@@ -346,12 +374,16 @@ public final class VoiceInputController {
             MainActor.assumeIsolated { self?.terminating() }
         })
         observers.add(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshRecoverable() }
+            MainActor.assumeIsolated {
+                self?.refreshRecoverable()
+                self?.standby?.resume()
+            }
         })
         #endif
     }
 
     private func enteredBackground() {
+        standby?.suspend()
         guard configuration.finishHoldInBackground, let session, session.state.isActive, session.state.mode != .handsFree else { return }
         armCancel(false)
         session.finish(stoppedBy: .interrupted)

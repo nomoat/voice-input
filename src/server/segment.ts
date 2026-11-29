@@ -7,6 +7,8 @@ export interface SegmentOptions {
   providers: ProviderSpec[];
   context: ProviderContext;
   onProvider?: (name: string, attempt: number) => void;
+  /** A speech service accepted audio, `ms` after this attempt began to connect. */
+  onConnected?: (ms: number, attempt: number) => void;
 }
 
 export class Segment extends EventEmitter {
@@ -91,6 +93,8 @@ export class Segment extends EventEmitter {
     }
     this.provider = provider;
     this.options.onProvider?.(spec.name, this.attempt);
+    const began = Date.now();
+    const attempt = this.attempt;
     const current = () => !this.settled && this.provider === provider;
     provider.on('error', () => {
       if (current()) this.next();
@@ -99,6 +103,7 @@ export class Segment extends EventEmitter {
       if (!current() || this.providerReady) return;
       clearTimeout(this.timer);
       this.providerReady = true;
+      this.options.onConnected?.(Date.now() - began, attempt);
       this.pump();
     });
     provider.on('transcript', (result) => {

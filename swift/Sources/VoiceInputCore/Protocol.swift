@@ -42,8 +42,10 @@ public struct StartMessage: Codable, Sendable, Equatable {
     public var surface: String?
     public var fromMs: Int
     public var nextSeg: Int
+    /// Client time from the press (or the reconnect) until this message was sent.
+    public var waitMs: Int?
 
-    public init(session: String, token: String? = nil, languages: [String], surface: String? = nil, fromMs: Int, nextSeg: Int, v: Int = VoiceProtocol.version) {
+    public init(session: String, token: String? = nil, languages: [String], surface: String? = nil, fromMs: Int, nextSeg: Int, waitMs: Int? = nil, v: Int = VoiceProtocol.version) {
         self.v = v
         self.session = session
         self.token = token
@@ -51,10 +53,13 @@ public struct StartMessage: Codable, Sendable, Equatable {
         self.surface = surface
         self.fromMs = fromMs
         self.nextSeg = nextSeg
+        self.waitMs = waitMs
     }
 }
 
 public enum ClientMessage: Sendable, Equatable {
+    /// First message of a standby socket: sign in once, before the press.
+    case auth(token: String?)
     case start(StartMessage)
     case finish(endMs: Int)
     case cancel
@@ -62,11 +67,18 @@ public enum ClientMessage: Sendable, Equatable {
     public func json() -> String {
         let data: Data?
         switch self {
+        case .auth(let token): data = try? JSONEncoder().encode(AuthBody(v: VoiceProtocol.version, token: token))
         case .start(let start): data = try? JSONEncoder().encode(start)
         case .finish(let endMs): data = try? JSONEncoder().encode(FinishBody(endMs: endMs))
         case .cancel: data = try? JSONEncoder().encode(CancelBody())
         }
         return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    private struct AuthBody: Encodable {
+        var type = "auth"
+        var v: Int
+        var token: String?
     }
 
     private struct FinishBody: Encodable {
@@ -80,6 +92,8 @@ public enum ClientMessage: Sendable, Equatable {
 }
 
 public enum ServerEvent: Sendable, Equatable {
+    /// The standby socket is signed in.
+    case authed
     case ready(maxMs: Int)
     case interim(seg: Int, text: String)
     case commit(seg: Int, text: String, startMs: Int, endMs: Int)
@@ -110,6 +124,8 @@ extension ServerEvent: Codable {
         func string(_ key: Keys) -> String? { try? c.decode(String.self, forKey: key) }
         let invalid = DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "Not a voice/v1 server event"))
         switch try c.decode(String.self, forKey: .type) {
+        case "authed":
+            self = .authed
         case "ready":
             self = .ready(maxMs: int(.maxMs, min: 1) ?? VoiceProtocol.maxSessionMs)
         case "interim":
@@ -135,6 +151,8 @@ extension ServerEvent: Codable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
+        case .authed:
+            try c.encode("authed", forKey: .type)
         case .ready(let maxMs):
             try c.encode("ready", forKey: .type)
             try c.encode(maxMs, forKey: .maxMs)

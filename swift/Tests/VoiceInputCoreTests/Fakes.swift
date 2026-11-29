@@ -90,12 +90,28 @@ final class Rig {
 
     var socket: FakeSocket { sockets[sockets.count - 1] }
 
-    func options(maxMs: Int = VoiceProtocol.maxSessionMs, silenceFinishMs: Int = 180_000, capture: VoiceCaptureFactory? = nil) -> VoiceSessionOptions {
+    var endpoint: VoiceEndpointProvider {
+        { [unowned self] in
+            if let error = self.endpointError { throw error }
+            return VoiceEndpoint(url: URL(string: "wss://test.invalid/voice")!, token: "t")
+        }
+    }
+
+    var socketFactory: VoiceSocketFactory {
+        { [unowned self] _ in
+            let socket = FakeSocket()
+            self.sockets.append(socket)
+            return socket
+        }
+    }
+
+    func standby() -> VoiceStandby {
+        VoiceStandby(endpoint: endpoint, socket: socketFactory, clock: clock)
+    }
+
+    func options(maxMs: Int = VoiceProtocol.maxSessionMs, silenceFinishMs: Int = 180_000, capture: VoiceCaptureFactory? = nil, standby: VoiceStandby? = nil) -> VoiceSessionOptions {
         VoiceSessionOptions(
-            endpoint: { [unowned self] in
-                if let error = self.endpointError { throw error }
-                return VoiceEndpoint(url: URL(string: "wss://test.invalid/voice")!, token: "t")
-            },
+            endpoint: endpoint,
             languages: ["zh-CN"],
             target: "t",
             store: store,
@@ -103,11 +119,8 @@ final class Rig {
                 self.sink = sink
                 return self.capture
             },
-            socket: { [unowned self] _ in
-                let socket = FakeSocket()
-                self.sockets.append(socket)
-                return socket
-            },
+            socket: socketFactory,
+            standby: standby,
             maxMs: maxMs,
             silenceFinishMs: silenceFinishMs,
             clock: clock

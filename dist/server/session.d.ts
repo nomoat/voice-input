@@ -21,6 +21,12 @@ export interface RelaySessionStats {
     outcome: 'done' | 'cancelled' | 'error' | 'closed';
     error?: string;
     format?: FormatStats;
+    /** Audio position of the first voiced frame: how long after the press the person began to speak. */
+    voiceMs?: number;
+    /** Time to connect the speech service for the first voiced segment. */
+    connectMs?: number;
+    /** From the arrival of the first voiced frame to the first interim text sent. */
+    firstTextMs?: number;
 }
 export interface RelaySessionOptions {
     start: StartMessage;
@@ -52,6 +58,8 @@ export declare class RelaySession {
     private sending;
     private unsent;
     private readonly formatting;
+    private readonly firstFrame;
+    private voiceAt;
     readonly stats: RelaySessionStats;
     constructor(options: RelaySessionOptions);
     audio(data: Buffer): void;

@@ -19,6 +19,12 @@ export interface VoiceInputConfig {
     store?: VoiceStore;
     capture?: CaptureFactory;
     maxMs?: number;
+    /**
+     * The signed-in account (its id). When set, a socket signed in as this account
+     * waits while the button is on screen, so a press starts listening at once.
+     * A different account closes the old socket. Leave unset while signed out.
+     */
+    standbyAccount?: string;
 }
 export type VoiceNotice = 'empty' | 'microphone' | 'unauthorized' | 'rejected' | 'limit' | 'silence' | 'pending';
 export interface VoiceInputView {

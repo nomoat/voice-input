@@ -142,6 +142,62 @@ struct SessionTests {
         session.abandon()
     }
 
+    @Test func aSilentStandbySocketFallsBackToANewOneWithoutLosingAudio() async throws {
+        let rig = Rig()
+        let standby = rig.standby()
+        let hold = standby.hold()
+        let session = VoiceSession(options: rig.options(standby: standby))
+        await rig.settle(session)
+        rig.socket.onOpen?()
+        #expect(rig.socket.json.first?["type"] as? String == "auth")
+        rig.socket.server(.authed)
+        #expect(standby.isReady)
+        await session.start(mode: .handsFree)
+        await rig.settle(session)
+        #expect(session.state.connection == .online)
+        rig.frames(5)
+        #expect(rig.sockets[0].frames.count == 5)
+        rig.clock.advance(by: 3000)
+        #expect(rig.sockets[0].closed)
+        await rig.settle(session)
+        rig.clock.advance(by: 500)
+        // The reconnect now waits for the standby's new socket to sign in, so yield instead of settling.
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.sockets.count == 2)
+        rig.socket.onOpen?()
+        rig.socket.server(.authed)
+        await rig.settle(session)
+        #expect(rig.socket.json.last?["type"] as? String == "start")
+        #expect(rig.socket.json.last?["token"] == nil)
+        #expect(rig.socket.frames.count == 5)
+        hold.release()
+        standby.close()
+        session.abandon()
+    }
+
+    @Test func aRefusedStandbySignInStopsRetryingAndThePressConnectsWithItsToken() async throws {
+        let rig = Rig()
+        let standby = rig.standby()
+        let hold = standby.hold()
+        let session = VoiceSession(options: rig.options(standby: standby))
+        await rig.settle(session)
+        rig.socket.onOpen?()
+        rig.socket.server(.error(code: .unauthorized, retryable: false))
+        #expect(rig.sockets[0].closed)
+        rig.clock.advance(by: 120_000)
+        await rig.settle(session)
+        #expect(rig.sockets.count == 1)
+        await session.start(mode: .handsFree)
+        await rig.settle(session)
+        #expect(rig.sockets.count == 2)
+        #expect(session.state.connection == .connecting)
+        rig.socket.onOpen?()
+        #expect(rig.socket.json.first?["token"] as? String == "t")
+        hold.release()
+        standby.close()
+        session.abandon()
+    }
+
     @Test func connectTimeoutDrops() async throws {
         let rig = Rig()
         let session = VoiceSession(options: rig.options())

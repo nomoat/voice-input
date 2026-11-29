@@ -15,6 +15,14 @@ export interface StartMessage {
     surface?: string;
     fromMs: number;
     nextSeg: number;
+    /** Client time from the press (or the reconnect) until this message was sent: token, connection and sign-in. */
+    waitMs?: number;
+}
+/** First message of a standby socket: sign in once, then send `start` whenever the person speaks. */
+export interface AuthMessage {
+    type: 'auth';
+    v: number;
+    token?: string;
 }
 export interface FinishMessage {
     type: 'finish';
@@ -23,7 +31,11 @@ export interface FinishMessage {
 export interface CancelMessage {
     type: 'cancel';
 }
-export type ClientMessage = StartMessage | FinishMessage | CancelMessage;
+export type ClientMessage = AuthMessage | StartMessage | FinishMessage | CancelMessage;
+/** The standby socket is signed in. A `start` on it needs no token, and its audio may follow at once. */
+export interface AuthedEvent {
+    type: 'authed';
+}
 export interface ReadyEvent {
     type: 'ready';
     maxMs: number;
@@ -53,6 +65,6 @@ export interface ErrorEvent {
     code: ErrorCode;
     retryable: boolean;
 }
-export type ServerEvent = ReadyEvent | InterimEvent | CommitEvent | AckEvent | DoneEvent | ErrorEvent;
+export type ServerEvent = AuthedEvent | ReadyEvent | InterimEvent | CommitEvent | AckEvent | DoneEvent | ErrorEvent;
 export declare function parseClientMessage(raw: string): ClientMessage | null;
 export declare function parseServerEvent(raw: string): ServerEvent | null;

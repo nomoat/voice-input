@@ -4,3 +4,4 @@ export { LivePanel } from './LivePanel.js';
 export { VoiceRecovery, useVoiceRecovery } from './VoiceRecovery.js';
 export { useVoiceInput, defaultVoiceStore } from './useVoiceInput.js';
 export { englishVoiceStrings, chineseVoiceStrings, voiceStrings, clock } from './strings.js';
+export { closeVoiceStandby, sharedVoiceStandby, VoiceStandby } from '../client/standby.js';

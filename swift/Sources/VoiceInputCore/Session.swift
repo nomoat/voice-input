@@ -51,6 +51,8 @@ public struct VoiceSessionOptions {
     public var store: any VoiceStore
     public var capture: VoiceCaptureFactory?
     public var socket: VoiceSocketFactory
+    /// A socket signed in before the press. Without one, each session connects and signs in after the press.
+    public var standby: VoiceStandby?
     public var maxMs: Int
     public var silenceFinishMs: Int
     public var clock: (any VoiceClock)?
@@ -64,6 +66,7 @@ public struct VoiceSessionOptions {
         store: any VoiceStore = FileVoiceStore.shared,
         capture: VoiceCaptureFactory? = nil,
         socket: @escaping VoiceSocketFactory = URLSessionVoiceSocket.factory,
+        standby: VoiceStandby? = nil,
         maxMs: Int = VoiceProtocol.maxSessionMs,
         silenceFinishMs: Int = 180_000,
         clock: (any VoiceClock)? = nil,
@@ -76,6 +79,7 @@ public struct VoiceSessionOptions {
         self.store = store
         self.capture = capture
         self.socket = socket
+        self.standby = standby
         self.maxMs = maxMs
         self.silenceFinishMs = silenceFinishMs
         self.clock = clock
@@ -128,6 +132,10 @@ public final class VoiceSession {
     @ObservationIgnored private var segments: [Int: SegmentText] = [:]
 
     @ObservationIgnored private var ws: (any VoiceSocket)?
+    @ObservationIgnored private var warm = false
+    @ObservationIgnored private var confirmed = false
+    @ObservationIgnored private var serverDone = false
+    @ObservationIgnored private var connectAt = 0
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var sent = 0
     @ObservationIgnored private var acked = 0
@@ -149,6 +157,8 @@ public final class VoiceSession {
     private static let windowFrames = VoiceProtocol.sendWindowMs / VoiceProtocol.frameMs
     private static let backoffMs = [500, 1000, 2000, 4000, 8000, 10_000]
     private static let connectTimeoutMs = 10_000
+    // A standby socket answers `start` within one round trip; a silent one is dead.
+    private static let warmConfirmMs = 3000
     private static let voiceRMS = 200.0
     private static let maxBufferedBytes = 256 * 1024
 
@@ -314,7 +324,7 @@ public final class VoiceSession {
                 $0.level = 0
                 if let stoppedBy { $0.stoppedBy = stoppedBy }
             }
-            closeSocket()
+            closeSocket(reuse: true)
             write { store, id in try await store.remove(id) }
             settle(VoiceResult(session: id, text: ""))
             return
@@ -334,8 +344,7 @@ public final class VoiceSession {
         guard state.phase != .done, state.phase != .cancelled else { return }
         stopCapture()
         clearTimers()
-        if let ws, ready { try? ws.send(text: ClientMessage.cancel.json()) }
-        closeSocket()
+        closeSocket(reuse: true)
         flushFrames()
         frames.removeAll()
         let record = JournalRecord.discarded(at: clock.now())
@@ -458,6 +467,9 @@ public final class VoiceSession {
         acked = fromFrame
         finishSent = false
         ready = false
+        confirmed = false
+        serverDone = false
+        connectAt = clock.now()
         let connection: VoiceConnection = attempt == 0 && state.connection != .offline ? .connecting : state.connection
         let text = text()
         update {
@@ -473,6 +485,11 @@ public final class VoiceSession {
     }
 
     private func open(fromMs: Int, nextSeg: Int) async {
+        guard !isOver else { return }
+        if let standby = options.standby, let socket = await standby.acquire() {
+            if isOver || ws != nil { standby.release(socket) } else { adopt(socket, fromMs: fromMs, nextSeg: nextSeg) }
+            return
+        }
         guard !isOver else { return }
         let endpoint: VoiceEndpoint
         do {
@@ -501,9 +518,8 @@ public final class VoiceSession {
         let token = endpoint.token.flatMap { $0.isEmpty ? nil : $0 }
         socket.onOpen = { [weak self, weak socket] in
             guard let self, let socket, self.ws === socket else { return }
-            let start = StartMessage(session: self.id, token: token, languages: self.options.languages, surface: self.options.surface, fromMs: fromMs, nextSeg: nextSeg)
             do {
-                try socket.send(text: ClientMessage.start(start).json())
+                try socket.send(text: self.startMessage(fromMs: fromMs, nextSeg: nextSeg, token: token))
             } catch {
                 self.dropped()
             }
@@ -518,13 +534,61 @@ public final class VoiceSession {
         }
     }
 
+    private func startMessage(fromMs: Int, nextSeg: Int, token: String? = nil) -> String {
+        let waitMs = max(0, clock.now() - connectAt)
+        let start = StartMessage(session: id, token: token, languages: options.languages, surface: options.surface, fromMs: fromMs, nextSeg: nextSeg, waitMs: waitMs)
+        return ClientMessage.start(start).json()
+    }
+
+    // A standby socket is already signed in: send start and the audio at once, without waiting for ready.
+    private func adopt(_ socket: any VoiceSocket, fromMs: Int, nextSeg: Int) {
+        ws = socket
+        warm = true
+        socket.onOpen = nil
+        socket.onText = { [weak self, weak socket] text in
+            guard let self, let socket, self.ws === socket, let event = ServerEvent.parse(text) else { return }
+            self.event(event)
+        }
+        socket.onClose = { [weak self, weak socket] in
+            guard let self, let socket, self.ws === socket else { return }
+            self.dropped()
+        }
+        connectTimer = clock.schedule(after: Self.warmConfirmMs) { [weak self, weak socket] in
+            guard let self, let socket, self.ws === socket, !self.confirmed else { return }
+            self.dropped()
+        }
+        do {
+            try socket.send(text: startMessage(fromMs: fromMs, nextSeg: nextSeg))
+        } catch {
+            dropped()
+            return
+        }
+        ready = true
+        update {
+            $0.connection = .online
+            if $0.phase == .pending { $0.phase = .finishing }
+        }
+        pump()
+    }
+
     private func event(_ event: ServerEvent) {
+        // Until the ready that answers our start, the socket may still carry an earlier session's events.
+        if !confirmed {
+            switch event {
+            case .ready, .error: break
+            default: return
+            }
+        }
         switch event {
+        case .authed:
+            break
         case .ready:
             connectTimer?.cancel()
             connectTimer = nil
             ready = true
+            confirmed = true
             attempt = 0
+            if !warm { options.standby?.poke() }
             update {
                 $0.connection = .online
                 if $0.phase == .pending { $0.phase = .finishing }
@@ -547,6 +611,7 @@ public final class VoiceSession {
             acked = max(acked, ms / VoiceProtocol.frameMs)
             pump()
         case .done:
+            serverDone = true
             complete()
         case .error(let code, let retryable):
             if code == .unauthorized {
@@ -567,7 +632,7 @@ public final class VoiceSession {
     private func complete() {
         guard state.phase != .done else { return }
         clearTimers()
-        closeSocket()
+        closeSocket(reuse: true)
         let text = VoiceJournal.committedText(committed)
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             write { store, id in try await store.remove(id) }
@@ -591,13 +656,16 @@ public final class VoiceSession {
         pumpTimer?.cancel()
         pumpTimer = nil
         let socket = ws
+        let wasWarm = warm
         ws = nil
+        warm = false
         ready = false
         if let socket {
             socket.onOpen = nil
             socket.onText = nil
             socket.onClose = nil
             socket.close(code: 1000)
+            if wasWarm { options.standby?.release() }
         }
         if isOver { return }
         segments = segments.filter { committed[$0.key] != nil }
@@ -671,9 +739,13 @@ public final class VoiceSession {
         current?.stop()
     }
 
-    private func closeSocket() {
+    // `reuse`: the session ended normally (done, cancel, nothing recorded), so a standby socket goes back for the next press.
+    private func closeSocket(reuse: Bool = false) {
         let socket = ws
+        let wasWarm = warm
+        let started = ready
         ws = nil
+        warm = false
         ready = false
         connectTimer?.cancel()
         connectTimer = nil
@@ -681,7 +753,13 @@ public final class VoiceSession {
         socket.onOpen = nil
         socket.onText = nil
         socket.onClose = nil
+        if reuse, started, !serverDone { try? socket.send(text: ClientMessage.cancel.json()) }
+        if wasWarm, reuse {
+            options.standby?.release(socket)
+            return
+        }
         socket.close(code: 1000)
+        if wasWarm { options.standby?.release() }
     }
 
     private func clearTimers() {

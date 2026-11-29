@@ -4,7 +4,7 @@ import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createVoiceRelay, fakeFrame, fakeProvider, type VoiceRelay } from '../src/server/index.js';
-import { MemoryVoiceStore, VoiceSession, listDictations, summarize, type CaptureSink, type JournalRecord, type SocketLike, type VoiceSessionOptions } from '../src/client/index.js';
+import { MemoryVoiceStore, VoiceSession, VoiceStandby, listDictations, sharedVoiceStandby, closeVoiceStandby, summarize, type CaptureSink, type JournalRecord, type SocketLike, type VoiceSessionOptions } from '../src/client/index.js';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, ms = 5000) {
@@ -27,6 +27,8 @@ interface Rig {
   sockets: Set<Duplex>;
   server: Server;
   refuse: boolean;
+  auths: number;
+  authDelayMs: number;
 }
 
 let rigs: Rig[] = [];
@@ -40,16 +42,22 @@ afterEach(async () => {
 });
 
 async function rig(): Promise<Rig> {
+  let r: Rig;
   const relay = createVoiceRelay({
     path: '/v',
     secret: 's',
-    authenticate: async (_r, token) => (token === 't' ? { userId: 'u' } : null),
+    authenticate: async (_r, token) => {
+      r.auths++;
+      if (r.authDelayMs) await wait(r.authDelayMs);
+      return token === 't' ? { userId: 'u' } : null;
+    },
     providers: () => [fakeProvider('a')],
     timing: { minMs: 1000, maxMs: 2000, idleCutMs: 10_000 },
     streamsPerUser: 10,
   });
   const server = createServer();
-  const r: Rig = { url: '', relay, sockets: new Set(), server, refuse: false };
+  // eslint-disable-next-line prefer-const
+  r = { url: '', relay, sockets: new Set(), server, refuse: false, auths: 0, authDelayMs: 0 };
   server.on('upgrade', (req, socket, head) => {
     if (r.refuse) {
       socket.destroy();
@@ -59,7 +67,7 @@ async function rig(): Promise<Rig> {
     socket.on('close', () => r.sockets.delete(socket));
     if (!relay.handleUpgrade(req, socket, head)) socket.destroy();
   });
-  server.listen(0);
+  server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   r.url = `ws://127.0.0.1:${(server.address() as { port: number }).port}/v`;
   rigs.push(r);
@@ -294,5 +302,98 @@ describe('recovery list', () => {
     await seed(store, 'discarded', [{ t: 'discarded', at: 4_000 }]);
     const list = await listDictations(store, { now: 10_000 });
     expect(list.map((d) => d.status).sort()).toEqual(['discarded', 'inserted']);
+  });
+});
+
+describe('VoiceStandby', () => {
+  const ws = (url: string) => new WebSocket(url) as unknown as SocketLike;
+  const speak = async (s: VoiceSession, m: { sink?: CaptureSink }, frames: number) => {
+    await s.start('handsFree');
+    await until(() => Boolean(m.sink));
+    for (let i = 0; i < frames; i++) m.sink!.samples(samples(i));
+    s.finish();
+    return s.result;
+  };
+
+  it('runs several dictations on one signed-in socket, each starting online', async () => {
+    const r = await rig();
+    const standby = new VoiceStandby({ url: r.url, token: () => 't', socket: ws });
+    const release = standby.hold();
+    await until(() => standby.ready);
+    for (let k = 0; k < 2; k++) {
+      const { m, factory } = mic();
+      const s = session(r, new MemoryVoiceStore(), { capture: factory, standby });
+      const seen: Array<{ phase: string; connection: string }> = [];
+      s.subscribe((st) => seen.push({ phase: st.phase, connection: st.connection }));
+      const result = await speak(s, m, 12);
+      expect(result?.text).toBe(expected(12));
+      // The panel never says Connecting while the person speaks.
+      expect(seen.filter((st) => st.phase === 'recording' && st.connection !== 'online')).toEqual([]);
+      await until(() => standby.ready);
+    }
+    expect(r.auths).toBe(1);
+    expect(r.sockets.size).toBe(1);
+    release();
+    standby.close();
+  });
+
+  it('falls back to a new socket without losing audio when the standby socket is silent', async () => {
+    const r = await rig();
+    const standby = new VoiceStandby({ url: r.url, token: () => 't', socket: ws });
+    standby.hold();
+    await until(() => standby.ready);
+    for (const sock of r.sockets) sock.pause();
+    const { m, factory } = mic();
+    const s = session(r, new MemoryVoiceStore(), { capture: factory, standby });
+    const result = await speak(s, m, 15);
+    expect(result?.text).toBe(expected(15));
+    standby.close();
+  }, 15_000);
+
+  it('stops retrying a refused sign-in, and the press connects on its own', async () => {
+    const r = await rig();
+    const standby = new VoiceStandby({ url: r.url, token: () => 'bad', socket: ws });
+    standby.hold();
+    await until(() => r.auths === 1);
+    await wait(1500);
+    expect(r.auths).toBe(1);
+    const { m, factory } = mic();
+    const s = session(r, new MemoryVoiceStore(), { capture: factory, standby });
+    const result = await speak(s, m, 8);
+    expect(result?.text).toBe(expected(8));
+    standby.close();
+  });
+
+  it('a press while the socket is still signing in waits for it', async () => {
+    const r = await rig();
+    r.authDelayMs = 300;
+    const standby = new VoiceStandby({ url: r.url, token: () => 't', socket: ws });
+    standby.hold();
+    await wait(20);
+    const { m, factory } = mic();
+    const s = session(r, new MemoryVoiceStore(), { capture: factory, standby });
+    const result = await speak(s, m, 8);
+    expect(result?.text).toBe(expected(8));
+    expect(r.auths).toBe(1);
+    standby.close();
+  });
+
+  it('closes the socket of the previous account and after the last hold lingers out', async () => {
+    const r = await rig();
+    const a = sharedVoiceStandby(r.url, 'alice', () => 't');
+    a.hold();
+    await until(() => a.ready);
+    expect(sharedVoiceStandby(r.url, 'alice', () => 't')).toBe(a);
+    const b = sharedVoiceStandby(r.url, 'bob', () => 't');
+    expect(b).not.toBe(a);
+    expect(a.ready).toBe(false);
+    await until(() => r.sockets.size === 0);
+    closeVoiceStandby();
+    const c = new VoiceStandby({ url: r.url, token: () => 't', socket: ws, lingerMs: 50 });
+    const release = c.hold();
+    await until(() => c.ready);
+    release();
+    await until(() => r.sockets.size === 0);
+    expect(c.ready).toBe(false);
   });
 });

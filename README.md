@@ -95,6 +95,38 @@ metric counts `format.used`, `format.skipped`, `format.fallback` and
 `tidyDictation(request, complete)` cleans a long transcript with your own
 model call and refuses outputs that drop or add content.
 
+### Standby: listen at once
+
+Each client can keep one socket signed in before the press (PROTOCOL.md,
+Standby socket). The press then sends `start` and audio at once, with no
+token fetch, no TCP/TLS handshake and no sign-in round trip, and the panel
+opens on `Listening` instead of `Connecting…`. The relay needs no change to
+allow it; these options tune it:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `standbyPerUser` | 4 | Signed-in standby sockets per user; a new one replaces the oldest idle one. |
+| `standbyTotal` | 5000 | Standby sockets on this relay. |
+| `standbyMs` | 30 min | A standby socket closes this long after it signed in, at its next idle moment; the client signs in again in the background. |
+| `refresh` | — | `(req, user) => VoiceUser \| null`: reads the person's current settings (languages, speech choice, consent) before each session on a standby socket, without the token. Return null or throw `VoiceRefusal` to refuse. Audio that arrives meanwhile waits. Without it, a standby socket keeps the settings from its sign-in until `standbyMs`. |
+
+`relay.standby` counts the standby sockets. A client turns standby on by
+naming the signed-in account (`standbyAccount` below); a different account
+closes the old socket, so a dictation never runs as someone else.
+
+The `voice.session` metric (one per session, at its end) carries the times
+that make up the wait for the first word:
+
+| Field | Meaning |
+|---|---|
+| `warm` | The session started on a standby socket. |
+| `waitMs` | Client time from the press (or reconnect) until `start` was sent: token, connection and sign-in. About 0 when `warm`. |
+| `authMs` | The host's `authenticate` for a cold session. |
+| `refreshMs` | The host's `refresh` for a warm session. |
+| `voiceMs` | When the person began to speak, after the press. |
+| `connectMs` | Connecting the speech service for the first voiced segment. |
+| `firstTextMs` | From the first voiced frame reaching the relay to the first interim text. |
+
 The Doubao IME and WeType adapters use reverse-engineered consumer endpoints
 ([nomoat/free-asr](https://github.com/nomoat/free-asr)); they can change
 without notice. WeType needs FFmpeg with libopus and its keys in options.
@@ -113,9 +145,14 @@ import { VoiceButton, chineseVoiceStrings } from '@nomoat/voice-input/react';
     languages: ['zh-CN'],
     target: `doc:${docId}`,
     onText: (text) => insertAtCursor(text),
+    standbyAccount: user?.id,   // keeps a signed-in socket ready while the button is on screen
   }}
 />
 ```
+
+`standbyAccount` keeps one socket signed in while a button is mounted and the
+page is visible (closed 30 s after the page is hidden or the last button
+unmounts). Call `closeVoiceStandby()` on sign-out.
 
 With `hotkeys`, Space and `/` work while no text field or control has the
 focus: hold Space to talk, tap Space for hands-free, press `/` to type.
@@ -157,7 +194,8 @@ import VoiceInputUI
     target: "doc:\(docID)",
     surface: "document",
     onText: { text, info in textView.insertVoiceText(text) },
-    tidy: { text in try await api.tidy(text) }              // optional; texts of 80+ characters
+    tidy: { text in try await api.tidy(text) },             // optional; texts of 80+ characters
+    standbyAccount: account.id                               // a signed-in socket waits while the app is active
 ))
 
 VStack {
@@ -170,6 +208,10 @@ VStack {
 At accessibility text sizes the whole live panel scrolls as one by default.
 `VoiceLivePanel(controller: voice, pinsHeader: true)` keeps the meter, the time
 and the status above it, so only the text and the buttons scroll.
+
+With `standbyAccount`, every controller of the app shares one socket signed
+in as that account; it closes in the background and signs in again when the
+app becomes active. Call `VoiceStandby.closeShared()` on sign-out.
 
 The endpoint closure runs for every connection attempt; throw
 `VoiceEndpointError.unauthorized` when the host's credential is refused (three
@@ -225,6 +267,7 @@ val voice = rememberVoiceInputController(
         languages = listOf("zh-CN"),
         target = "doc:$docId",
         onText = { text, info -> insertAtCursor(text) },
+        standbyAccount = account.id,   // a signed-in socket waits while the app is in the foreground
     ),
     strings = chineseVoiceStrings,
 )
@@ -233,6 +276,10 @@ Column {
     Row { TextField(/* … */); VoiceButton(voice, strings = chineseVoiceStrings) }
 }
 ```
+
+With `standbyAccount`, the app's controllers share one socket signed in as that
+account; it closes on `ON_STOP` and signs in again on `ON_START`. Call
+`VoiceStandby.closeShared()` on sign-out.
 
 `onText` receives `VoiceTextInfo` with the session's final `mode` (`Hold`,
 `HandsFree` or `Restore`) and `stoppedBy` (`Interrupted`, `Limit`, `Silence`,

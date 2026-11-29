@@ -84,7 +84,10 @@ struct SessionConformanceTests {
     func scenario(_ name: String) async throws {
         let scenario = try #require(try cases("session.json", "scenarios").first { $0["name"] as? String == name })
         let rig = Rig()
-        let session = VoiceSession(options: rig.options())
+        // A scenario with "standby" holds a standby socket from the start, as a visible composer does.
+        let standby = scenario["standby"] as? Bool == true ? rig.standby() : nil
+        let hold = standby?.hold()
+        let session = VoiceSession(options: rig.options(standby: standby))
         var checked = 0
         for step in scenario["steps"] as? [[String: Any]] ?? [] {
             if let action = step["do"] as? String {
@@ -117,6 +120,7 @@ struct SessionConformanceTests {
                 let data = try JSONSerialization.data(withJSONObject: server)
                 rig.socket.onText?(String(decoding: data, as: UTF8.self))
             } else if let want = step["sent"] as? [String: Any] {
+                await rig.settle(session)
                 let sent = Array(rig.socket.json.dropFirst(checked))
                 let match = sent.firstIndex { message in
                     want.allSatisfy { key, value in (message[key] as? NSObject)?.isEqual(value) == true }
@@ -136,6 +140,8 @@ struct SessionConformanceTests {
                 if let elapsed = int(e["elapsedMs"]) { #expect(st.elapsedMs == elapsed, "\(name): elapsedMs") }
                 if let failure = e["failure"] as? String { #expect(st.failure?.rawValue == failure, "\(name): failure") }
                 if let frames = int(e["sentFrames"]) { #expect(rig.socket.frames.count == frames, "\(name): sentFrames") }
+                if let count = int(e["sockets"]) { #expect(rig.sockets.count == count, "\(name): sockets") }
+                if let open = e["socketOpen"] as? Bool { #expect(!rig.socket.closed == open, "\(name): socketOpen") }
                 if let stored = int(e["storedFrames"]) {
                     let count = await rig.store.frameCount(session.id)
                     #expect(count == stored, "\(name): storedFrames")
@@ -155,5 +161,7 @@ struct SessionConformanceTests {
             }
         }
         session.abandon()
+        hold?.release()
+        standby?.close()
     }
 }

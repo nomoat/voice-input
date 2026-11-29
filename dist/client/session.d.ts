@@ -1,4 +1,5 @@
 import type { VoiceStore } from './store.js';
+import type { VoiceStandby } from './standby.js';
 export type VoicePhase = 'starting' | 'recording' | 'paused' | 'finishing' | 'pending' | 'done' | 'failed' | 'cancelled';
 export type VoiceConnection = 'connecting' | 'online' | 'offline';
 export type VoiceMode = 'undecided' | 'hold' | 'handsFree' | 'restore';
@@ -48,6 +49,8 @@ export interface VoiceSessionOptions {
     store: VoiceStore;
     capture?: CaptureFactory;
     socket?: (url: string) => SocketLike;
+    /** A socket signed in before the press. Without one, each session connects and signs in after the press. */
+    standby?: VoiceStandby;
     maxMs?: number;
     silenceFinishMs?: number;
     now?: () => number;
@@ -76,6 +79,10 @@ export declare class VoiceSession {
     private readonly committed;
     private readonly segments;
     private ws;
+    private warm;
+    private confirmed;
+    private serverDone;
+    private connectAt;
     private ready;
     private sent;
     private acked;
@@ -110,6 +117,8 @@ export declare class VoiceSession {
     private flushFrames;
     private connect;
     private open;
+    private startMessage;
+    private adopt;
     private event;
     private complete;
     private dropped;

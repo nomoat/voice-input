@@ -12,6 +12,8 @@ const val MAX_SESSION_MS = 20 * 60_000L
 const val SEND_WINDOW_MS = 30_000L
 
 sealed interface ServerEvent {
+    /** The standby socket is signed in. */
+    data object Authed : ServerEvent
     data class Ready(val maxMs: Long) : ServerEvent
     data class Interim(val seg: Int, val text: String) : ServerEvent
     data class Commit(val seg: Int, val text: String, val startMs: Long, val endMs: Long) : ServerEvent
@@ -41,6 +43,7 @@ fun parseServerEvent(raw: String): ServerEvent? {
         return null
     }
     return when (e.opt("type")) {
+        "authed" -> ServerEvent.Authed
         "ready" -> ServerEvent.Ready(e.safeLong("maxMs", 1) ?: MAX_SESSION_MS)
         "interim" -> {
             val seg = e.safeInt("seg")
@@ -61,7 +64,13 @@ fun parseServerEvent(raw: String): ServerEvent? {
     }
 }
 
-internal fun startMessage(session: String, token: String?, languages: List<String>, surface: String?, fromMs: Long, nextSeg: Int): String {
+internal fun authMessage(token: String?): String {
+    val message = JSONObject().put("type", "auth").put("v", PROTOCOL_VERSION)
+    if (!token.isNullOrEmpty()) message.put("token", token)
+    return message.toString()
+}
+
+internal fun startMessage(session: String, token: String?, languages: List<String>, surface: String?, fromMs: Long, nextSeg: Int, waitMs: Long? = null): String {
     val message = JSONObject()
     message.put("type", "start")
     message.put("v", PROTOCOL_VERSION)
@@ -71,6 +80,7 @@ internal fun startMessage(session: String, token: String?, languages: List<Strin
     if (!surface.isNullOrEmpty()) message.put("surface", surface)
     message.put("fromMs", fromMs)
     message.put("nextSeg", nextSeg)
+    if (waitMs != null) message.put("waitMs", waitMs.coerceAtLeast(0))
     return message.toString()
 }
 

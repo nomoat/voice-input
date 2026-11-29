@@ -4,6 +4,8 @@ import { committedText, contiguous, summarize } from './journal.js';
 const WINDOW_FRAMES = SEND_WINDOW_MS / FRAME_MS;
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000, 10_000];
 const CONNECT_TIMEOUT_MS = 10_000;
+// A standby socket answers `start` within one round trip; a silent one is dead.
+const WARM_CONFIRM_MS = 3000;
 const VOICE_RMS = 200;
 const uuid = () => typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID()
@@ -38,6 +40,10 @@ export class VoiceSession {
     committed = new Map();
     segments = new Map();
     ws;
+    warm = false;
+    confirmed = false;
+    serverDone = false;
+    connectAt = 0;
     ready = false;
     sent = 0;
     acked = 0;
@@ -161,7 +167,7 @@ export class VoiceSession {
         this.finishRequested = true;
         if (!this.recorded) {
             this.update({ phase: 'done', level: 0, ...(stoppedBy ? { stoppedBy } : {}) });
-            this.closeSocket();
+            this.closeSocket(true);
             this.write((store) => store.remove(this.id));
             this.settle({ session: this.id, text: '' });
             return;
@@ -176,15 +182,7 @@ export class VoiceSession {
             return;
         this.stopCapture();
         this.clearTimers();
-        if (this.ws && this.ready) {
-            try {
-                this.ws.send(JSON.stringify({ type: 'cancel' }));
-            }
-            catch {
-                undefined;
-            }
-        }
-        this.closeSocket();
+        this.closeSocket(true);
         this.flushFrames();
         this.frames.clear();
         this.write((store) => store.append(this.id, { t: 'discarded', at: this.now() }));
@@ -283,10 +281,24 @@ export class VoiceSession {
         this.acked = this.sent;
         this.finishSent = false;
         this.ready = false;
+        this.confirmed = false;
+        this.serverDone = false;
+        this.connectAt = this.now();
         this.update({ connection: this.attempt === 0 && this.current.connection !== 'offline' ? 'connecting' : this.current.connection, ...this.text() });
         void this.open(c.endMs, c.nextSeg);
     }
     async open(fromMs, nextSeg) {
+        const standby = this.options.standby;
+        if (standby) {
+            const warm = await standby.acquire();
+            if (warm) {
+                if (this.isOver() || this.ws)
+                    standby.release(warm);
+                else
+                    this.adopt(warm, fromMs, nextSeg);
+                return;
+            }
+        }
         let token;
         try {
             token = await this.options.token?.();
@@ -313,12 +325,7 @@ export class VoiceSession {
         ws.onopen = () => {
             if (this.ws !== ws)
                 return;
-            const start = { type: 'start', v: PROTOCOL_VERSION, session: this.id, languages: this.options.languages, fromMs, nextSeg };
-            if (token)
-                start.token = token;
-            if (this.options.surface)
-                start.surface = this.options.surface;
-            ws.send(JSON.stringify(start));
+            ws.send(this.startMessage(fromMs, nextSeg, token));
         };
         ws.onmessage = (event) => {
             if (this.ws !== ws || typeof event.data !== 'string')
@@ -333,12 +340,59 @@ export class VoiceSession {
         };
         ws.onerror = () => undefined;
     }
+    startMessage(fromMs, nextSeg, token) {
+        const start = { type: 'start', v: PROTOCOL_VERSION, session: this.id, languages: this.options.languages, fromMs, nextSeg };
+        if (token)
+            start.token = token;
+        if (this.options.surface)
+            start.surface = this.options.surface;
+        start.waitMs = Math.max(0, Math.round(this.now() - this.connectAt));
+        return JSON.stringify(start);
+    }
+    // A standby socket is already signed in: send start and the audio at once, without waiting for ready.
+    adopt(ws, fromMs, nextSeg) {
+        this.ws = ws;
+        this.warm = true;
+        ws.onopen = null;
+        ws.onmessage = (event) => {
+            if (this.ws !== ws || typeof event.data !== 'string')
+                return;
+            const parsed = parseServerEvent(event.data);
+            if (parsed)
+                this.event(parsed);
+        };
+        ws.onclose = () => {
+            if (this.ws === ws)
+                this.dropped();
+        };
+        ws.onerror = () => undefined;
+        this.connectTimer = setTimeout(() => {
+            if (this.ws === ws && !this.confirmed)
+                this.dropped();
+        }, WARM_CONFIRM_MS);
+        try {
+            ws.send(this.startMessage(fromMs, nextSeg));
+        }
+        catch {
+            this.dropped();
+            return;
+        }
+        this.ready = true;
+        this.update({ connection: 'online', ...(this.current.phase === 'pending' ? { phase: 'finishing' } : {}) });
+        this.pump();
+    }
     event(event) {
+        // Until the ready that answers our start, the socket may still carry an earlier session's events.
+        if (!this.confirmed && event.type !== 'ready' && event.type !== 'error')
+            return;
         switch (event.type) {
             case 'ready':
                 clearTimeout(this.connectTimer);
                 this.ready = true;
+                this.confirmed = true;
                 this.attempt = 0;
+                if (!this.warm)
+                    this.options.standby?.poke();
                 this.update({ connection: 'online', ...(this.current.phase === 'pending' ? { phase: 'finishing' } : {}) });
                 this.pump();
                 break;
@@ -366,6 +420,7 @@ export class VoiceSession {
                 this.pump();
                 break;
             case 'done':
+                this.serverDone = true;
                 this.complete();
                 break;
             case 'error':
@@ -388,7 +443,7 @@ export class VoiceSession {
         if (this.current.phase === 'done')
             return;
         this.clearTimers();
-        this.closeSocket();
+        this.closeSocket(true);
         const text = committedText(this.committed);
         if (text.trim())
             this.write((store) => store.append(this.id, { t: 'complete', at: this.now() }));
@@ -401,7 +456,9 @@ export class VoiceSession {
         clearTimeout(this.connectTimer);
         clearTimeout(this.pumpTimer);
         const ws = this.ws;
+        const warm = this.warm;
         this.ws = undefined;
+        this.warm = false;
         this.ready = false;
         if (ws) {
             ws.onopen = ws.onmessage = ws.onclose = null;
@@ -412,6 +469,8 @@ export class VoiceSession {
             catch {
                 undefined;
             }
+            if (warm)
+                this.options.standby?.release();
         }
         if (this.isOver())
             return;
@@ -477,21 +536,39 @@ export class VoiceSession {
             undefined;
         }
     }
-    closeSocket() {
+    // `reuse`: the session ended normally (done, cancel, nothing recorded), so a standby socket goes back for the next press.
+    closeSocket(reuse = false) {
         const ws = this.ws;
+        const warm = this.warm;
+        const started = this.ready;
         this.ws = undefined;
+        this.warm = false;
         this.ready = false;
         clearTimeout(this.connectTimer);
         if (!ws)
             return;
         ws.onopen = ws.onmessage = ws.onclose = null;
         ws.onerror = () => undefined;
+        if (reuse && started && !this.serverDone) {
+            try {
+                ws.send(JSON.stringify({ type: 'cancel' }));
+            }
+            catch {
+                undefined;
+            }
+        }
+        if (warm && reuse) {
+            this.options.standby?.release(ws);
+            return;
+        }
         try {
             ws.close(1000);
         }
         catch {
             undefined;
         }
+        if (warm)
+            this.options.standby?.release();
     }
     clearTimers() {
         clearTimeout(this.reconnectTimer);

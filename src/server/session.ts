@@ -28,6 +28,12 @@ export interface RelaySessionStats {
   outcome: 'done' | 'cancelled' | 'error' | 'closed';
   error?: string;
   format?: FormatStats;
+  /** Audio position of the first voiced frame: how long after the press the person began to speak. */
+  voiceMs?: number;
+  /** Time to connect the speech service for the first voiced segment. */
+  connectMs?: number;
+  /** From the arrival of the first voiced frame to the first interim text sent. */
+  firstTextMs?: number;
 }
 
 export interface RelaySessionOptions {
@@ -60,10 +66,13 @@ export class RelaySession {
   private sending: Promise<void> = Promise.resolve();
   private unsent = 0;
   private readonly formatting = new Set<AbortController>();
+  private readonly firstFrame: number;
+  private voiceAt: number | undefined;
   readonly stats: RelaySessionStats = { frames: 0, segments: 0, failovers: 0, providers: [], outcome: 'closed' };
 
   constructor(private readonly options: RelaySessionOptions) {
     this.frame = options.start.fromMs / FRAME_MS;
+    this.firstFrame = this.frame;
     this.nextSeg = options.start.nextSeg;
     this.timing = { ...DEFAULT_TIMING, ...options.timing };
     this.maxMs = options.maxMs ?? MAX_SESSION_MS;
@@ -90,6 +99,10 @@ export class RelaySession {
       return;
     }
     const state = this.pause.update(frameRms(data));
+    if (state.voice && this.voiceAt === undefined) {
+      this.voiceAt = Date.now();
+      this.stats.voiceMs = (this.frame - this.firstFrame) * FRAME_MS;
+    }
     if (!this.current) this.current = this.newSegment();
     this.current.append(data, state.voice);
     this.frame++;
@@ -136,11 +149,16 @@ export class RelaySession {
         if (attempt > 0) this.stats.failovers++;
         if (!this.stats.providers.includes(name)) this.stats.providers.push(name);
       },
+      onConnected: (ms) => {
+        this.stats.connectMs ??= ms;
+      },
     });
     this.open.set(seg, segment);
     this.stats.segments++;
     segment.on('interim', (text: string) => {
-      if (!this.closed) this.options.send({ type: 'interim', seg, text });
+      if (this.closed) return;
+      if (text && this.voiceAt !== undefined) this.stats.firstTextMs ??= Date.now() - this.voiceAt;
+      this.options.send({ type: 'interim', seg, text });
     });
     segment.on('commit', ({ text, endFrame, provider }: { text: string; endFrame: number; provider?: string }) => {
       if (this.closed) return;

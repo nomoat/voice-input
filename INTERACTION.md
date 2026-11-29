@@ -58,7 +58,9 @@ Hosts that start a hold from a long press on an empty text field (Impo) wait
 - Committed text in the primary color, interim text in the secondary color.
 - Header: level meter, status, time. Status texts: `Listening`,
   `Connecting… your voice is being recorded`, `Offline · still recording`,
-  `Paused by another app`, `Finishing…`, `Tidying…`.
+  `Paused by another app`, `Finishing…`, `Tidying…`. With a standby socket
+  (PROTOCOL.md) the panel opens on `Listening`; `Connecting…` shows only
+  when none was ready.
 - Footer: hold mode shows `Release to insert · Slide up to cancel`;
   hands-free shows `Cancel` and `Done`, with the tap hint beside them when it
   fits in two lines (otherwise the hint is left out; the buttons keep their size).
