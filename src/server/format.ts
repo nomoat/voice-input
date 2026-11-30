@@ -39,6 +39,8 @@ export interface TextRequest {
   signal?: AbortSignal;
   /** Longest wait for the answer. Default 30 s. */
   timeoutMs?: number;
+  /** OpenAI's priority tier: about 0.5 s instead of 0.7–2.3 s from AWS, at a higher price. For waits a person feels. */
+  priority?: boolean;
 }
 
 export interface TextReply {
@@ -149,6 +151,7 @@ export function openaiText(options: OpenAITextOptions): TextModel {
         reasoning_effort: 'none',
         temperature: 0,
         max_completion_tokens: request.maxOutputTokens ?? 1024,
+        ...(request.priority ? { service_tier: 'priority' } : {}),
       },
       headers,
       request.timeoutMs ?? 30_000,
@@ -192,7 +195,7 @@ export interface VoiceCleanup {
 /** The one clean-up every product uses after speech-to-text: the same model and rules for every recognizer. */
 export function voiceCleanup(model: TextModel): VoiceCleanup {
   const segment: SegmentFormatter = async (text, context) =>
-    (await model({ system: FORMAT_SYSTEM, user: text, maxOutputTokens: 1024, timeoutMs: 10_000, ...(context.signal ? { signal: context.signal } : {}) })).text;
+    (await model({ system: FORMAT_SYSTEM, user: text, maxOutputTokens: 1024, timeoutMs: 10_000, priority: true, ...(context.signal ? { signal: context.signal } : {}) })).text;
   segment.warm = () => model.warm();
   const tidy: VoiceCleanup['tidy'] = (request, onUsage) =>
     tidyDictation(request, async (prompt) => {

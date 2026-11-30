@@ -90,6 +90,7 @@ export function openaiText(options) {
             reasoning_effort: 'none',
             temperature: 0,
             max_completion_tokens: request.maxOutputTokens ?? 1024,
+            ...(request.priority ? { service_tier: 'priority' } : {}),
         }, headers, request.timeoutMs ?? 30_000, request.signal));
         const choice = reply.choices?.[0];
         if (!choice || (choice.finish_reason !== undefined && choice.finish_reason !== 'stop'))
@@ -123,7 +124,7 @@ export function openaiText(options) {
 }
 /** The one clean-up every product uses after speech-to-text: the same model and rules for every recognizer. */
 export function voiceCleanup(model) {
-    const segment = async (text, context) => (await model({ system: FORMAT_SYSTEM, user: text, maxOutputTokens: 1024, timeoutMs: 10_000, ...(context.signal ? { signal: context.signal } : {}) })).text;
+    const segment = async (text, context) => (await model({ system: FORMAT_SYSTEM, user: text, maxOutputTokens: 1024, timeoutMs: 10_000, priority: true, ...(context.signal ? { signal: context.signal } : {}) })).text;
     segment.warm = () => model.warm();
     const tidy = (request, onUsage) => tidyDictation(request, async (prompt) => {
         const maxOutputTokens = Math.min(32_768, Math.ceil(prompt.user.length * 1.5) + 256);

@@ -65,7 +65,10 @@ model and the same rules for every speech service (Doubao, Doubao IME, WeType,
 Gemini). `voiceCleanup(openaiText({ apiKey }))` is that clean-up. It makes one
 plain HTTP call to OpenAI Chat Completions with `gpt-6-luna` (`CLEAN_MODEL`,
 OpenAI's cheapest current model), `reasoning_effort: none` and temperature 0,
-on a keep-alive connection. `segment` cleans each segment with the
+on a keep-alive connection. Segments use OpenAI's priority tier: from AWS
+us-east-1 on 2026-11-30 it answered in 0.45–0.71 s, against 0.66–2.3 s on the
+default tier, which often missed the 1.2 s budget. `tidy` is not waited on in
+the same way and uses the default tier. `segment` cleans each segment with the
 short-segment prompt `FORMAT_SYSTEM`; `tidy` cleans a whole transcript into
 Markdown with the long-text prompt (`tidyPrompt`):
 

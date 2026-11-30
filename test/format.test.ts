@@ -217,7 +217,7 @@ describe('openaiText and voiceCleanup', () => {
   };
   const cleanup = (endpoint: string, warmEveryMs?: number) => voiceCleanup(openaiText({ apiKey: 'test-key', endpoint, ...(warmEveryMs !== undefined ? { warmEveryMs } : {}) }));
 
-  it('one plain Chat Completions call: the cheap model, the short-segment prompt, no reasoning, temperature 0', async () => {
+  it('one plain Chat Completions call: the cheap model on the priority tier, the short-segment prompt, no reasoning, temperature 0', async () => {
     const { endpoint, seen } = await serve(() => ({ status: 200, json: answer('我想做一个三十秒的短片。') }));
     const out = await cleanup(endpoint).segment('嗯那个我想做一个就是说一个三十秒的短片啊', ctx);
     expect(out).toBe('我想做一个三十秒的短片。');
@@ -233,6 +233,7 @@ describe('openaiText and voiceCleanup', () => {
       reasoning_effort: 'none',
       temperature: 0,
       max_completion_tokens: 1024,
+      service_tier: 'priority',
     });
     expect(FORMAT_SYSTEM).toContain('keep only the corrected version');
   });
@@ -344,6 +345,7 @@ describe('openaiText and voiceCleanup', () => {
     expect(body.messages[0]!.content).toContain('screenplay');
     expect(body.messages[1]!.content).toBe(said);
     expect(body.max_completion_tokens).toBe(Math.ceil(said.length * 1.5) + 256);
+    expect((seen.body as { service_tier?: string }).service_tier).toBeUndefined();
     expect(usage).toEqual([{ input: 170, output: 12 }]);
   });
 

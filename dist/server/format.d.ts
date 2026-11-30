@@ -25,6 +25,8 @@ export interface TextRequest {
     signal?: AbortSignal;
     /** Longest wait for the answer. Default 30 s. */
     timeoutMs?: number;
+    /** OpenAI's priority tier: about 0.5 s instead of 0.7–2.3 s from AWS, at a higher price. For waits a person feels. */
+    priority?: boolean;
 }
 export interface TextReply {
     text: string;
