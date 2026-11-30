@@ -94,7 +94,8 @@ fails, the session ends with `providers_unavailable` (retryable).
 ## Segment clean-up (server)
 
 A relay with a `format` function cleans each segment's final text before its
-`commit`: punctuation, filler words, false starts and self-corrections. The
+`commit`: punctuation, filler words, false starts and self-corrections. Every
+segment is cleaned the same way, whichever speech service heard it. The
 client sees only the cleaned commit and needs no change.
 
 - The clean-up has `formatMs` (default 1200 ms) per segment. A result that

@@ -58,42 +58,45 @@ name gave no gain.
 Pass `format` to clean each segment's final text before its `commit`
 (punctuation, fillers, self-corrections; PROTOCOL.md, Segment clean-up). It
 gets the text and `{ provider, languages, signal }`, and returns the cleaned
-text, or `null` to leave it. `geminiFormatter({ apiKey })` calls
-`gemini-3.5-flash-lite` with the short-segment prompt `FORMAT_SYSTEM`
-(minimal thinking, temperature 0, a keep-alive connection); about 0.5–0.7 s
-per segment from a server. Clean text only with the service that already
-heard it:
+text, or `null` to leave it.
+
+Every product uses one shared clean-up after speech-to-text, with the same
+model and the same rules for every speech service (Doubao, Doubao IME, WeType,
+Gemini). `voiceCleanup(openaiText({ apiKey }))` is that clean-up. It makes one
+plain HTTP call to OpenAI Chat Completions with `gpt-6-luna` (`CLEAN_MODEL`,
+OpenAI's cheapest current model), `reasoning_effort: none` and temperature 0,
+on a keep-alive connection. `segment` cleans each segment with the
+short-segment prompt `FORMAT_SYSTEM`; `tidy` cleans a whole transcript into
+Markdown with the long-text prompt (`tidyPrompt`):
 
 ```ts
-const clean = geminiFormatter({ apiKey: process.env.GEMINI_API_KEY! });
-const format: SegmentFormatter = (text, ctx) => (ctx.provider === 'gemini' ? clean(text, ctx) : Promise.resolve(null));
-format.warm = (ctx) => { if (ctx.providers[0] === 'gemini') clean.warm?.(ctx); };
+const cleanup = process.env.OPENAI_API_KEY ? voiceCleanup(openaiText({ apiKey: process.env.OPENAI_API_KEY })) : undefined;
 createVoiceRelay({
   // …
-  format,
+  ...(cleanup ? { format: cleanup.segment } : {}),
   formatMs: 1200,
 });
+// A long transcript (documents, screenplays):
+const { markdown, tidied } = await cleanup.tidy({ text, surface: 'document' });
 ```
 
-A cold TLS connection to Gemini takes about 0.7 s, which uses up most of the
-1.2 s budget. So a formatter can have `warm(ctx)`: the session calls it once
-right after `ready`, with `{ providers, languages }` (the speech services in
-order), and the first commit comes seconds later on a warm connection.
-`geminiFormatter`'s `warm` sends `GET models/{model}` with the key (no user
-text) and ignores its answer. It never throws, runs at most once while one is
-in flight, and at most once per `warmEveryMs` (default 30 s) after a warm-up
-or a clean-up. A host that wraps the formatter forwards `warm`, as above;
-warming only when Gemini leads the chain sends nothing to Google for a Doubao
-user's session. Idle connections stay open until Google closes them, after a
-few minutes; the warm-up at each session start covers that.
+Without a key there is no clean-up: commits carry the recognizer's text.
 
-For Doubao, `doubao({ apiKey, smooth: true })` asks Volcengine to remove
-fillers and repeats itself (`enable_ddc`), with no extra call. The session
-metric counts `format.used`, `format.skipped`, `format.fallback` and
-`format.maxMs`.
+A cold TLS connection takes a large part of the 1.2 s budget. So `segment`
+has `warm(ctx)`: the session calls it once right after `ready`, and the first
+commit comes seconds later on a warm connection. `warm` sends
+`GET models/{model}` with the key (no user text) and ignores its answer. It
+never throws, runs at most once while one is in flight, and at most once per
+`warmEveryMs` (default 30 s) after a warm-up or a clean-up. Idle connections
+stay open until OpenAI closes them; the warm-up at each session start covers
+that.
 
-`tidyDictation(request, complete)` cleans a long transcript with your own
-model call and refuses outputs that drop or add content.
+`doubao({ apiKey, smooth: true })` also asks Volcengine to remove fillers and
+repeats (`enable_ddc`) before the shared clean-up. The session metric counts
+`format.used`, `format.skipped`, `format.fallback` and `format.maxMs`.
+
+`tidyDictation(request, complete)` is the long-text step with your own model
+call; it refuses outputs that drop or add content.
 
 ### Standby: listen at once
 

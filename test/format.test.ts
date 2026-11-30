@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_WARM_EVERY_MS, fakeFrame, fakeProvider, FORMAT_SYSTEM, GEMINI_FORMAT_MODEL, geminiFormatter, RelaySession, type FormatContext, type SegmentFormatter, type ServerEvent, type StartMessage, type WarmContext } from '../src/server/index.js';
+import { CLEAN_MODEL, DEFAULT_WARM_EVERY_MS, fakeFrame, fakeProvider, FORMAT_SYSTEM, openaiText, RelaySession, voiceCleanup, type FormatContext, type SegmentFormatter, type ServerEvent, type StartMessage, type WarmContext } from '../src/server/index.js';
 
 const start: StartMessage = { type: 'start', v: 1, session: 'session-0001', languages: ['zh-CN'], fromMs: 0, nextSeg: 0 };
 const context = { userId: 'u1', deviceId: '1000000000000001', languages: ['zh-CN'] };
@@ -165,7 +165,7 @@ describe('segment formatting', () => {
   });
 });
 
-describe('geminiFormatter', () => {
+describe('openaiText and voiceCleanup', () => {
   let server: Server | undefined;
   afterEach(() => {
     server?.closeAllConnections();
@@ -187,7 +187,7 @@ describe('geminiFormatter', () => {
       req.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         const method = req.method ?? '';
-        seen.requests.push({ method, url: req.url ?? '', port: req.socket.remotePort ?? 0, key: req.headers['x-goog-api-key'] });
+        seen.requests.push({ method, url: req.url ?? '', port: req.socket.remotePort ?? 0, key: req.headers.authorization });
         const body = raw ? JSON.parse(raw) : undefined;
         if (method === 'POST') {
           seen.url = req.url;
@@ -204,42 +204,56 @@ describe('geminiFormatter', () => {
       });
     });
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    return { endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1beta`, seen };
+    return { endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, seen };
   };
 
-  const ctx: FormatContext = { provider: 'gemini', languages: ['zh-CN'] };
-  const warmContext: WarmContext = { providers: ['gemini'], languages: ['zh-CN'] };
+  const ctx: FormatContext = { provider: 'doubao', languages: ['zh-CN'] };
+  const warmContext: WarmContext = { providers: ['doubao', 'gemini'], languages: ['zh-CN'] };
+  const answer = (text: string, finish = 'stop') => ({ choices: [{ finish_reason: finish, message: { role: 'assistant', content: text } }], usage: { prompt_tokens: 170, completion_tokens: 12 } });
   const echo = (body: unknown, method: string) => {
-    if (method === 'GET') return { status: 200, json: { name: `models/${GEMINI_FORMAT_MODEL}` } };
-    const text = (body as { contents: { parts: { text: string }[] }[] }).contents[0]!.parts[0]!.text;
-    return { status: 200, json: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: text.toUpperCase() }] } }] } };
+    if (method === 'GET') return { status: 200, json: { id: CLEAN_MODEL } };
+    const messages = (body as { messages: { content: string }[] }).messages;
+    return { status: 200, json: answer(messages[1]!.content.toUpperCase()) };
   };
+  const cleanup = (endpoint: string, warmEveryMs?: number) => voiceCleanup(openaiText({ apiKey: 'test-key', endpoint, ...(warmEveryMs !== undefined ? { warmEveryMs } : {}) }));
 
-  it('asks the fast model with the short-segment prompt, minimal thinking and temperature 0', async () => {
-    const { endpoint, seen } = await serve(() => ({ status: 200, json: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '我想做一个三十秒的短片。' }] } }] } }));
-    const out = await geminiFormatter({ apiKey: 'test-key', endpoint })('嗯那个我想做一个就是说一个三十秒的短片啊', ctx);
+  it('one plain Chat Completions call: the cheap model, the short-segment prompt, no reasoning, temperature 0', async () => {
+    const { endpoint, seen } = await serve(() => ({ status: 200, json: answer('我想做一个三十秒的短片。') }));
+    const out = await cleanup(endpoint).segment('嗯那个我想做一个就是说一个三十秒的短片啊', ctx);
     expect(out).toBe('我想做一个三十秒的短片。');
-    expect(seen.url).toBe(`/v1beta/models/${GEMINI_FORMAT_MODEL}:generateContent`);
-    expect(GEMINI_FORMAT_MODEL).toBe('gemini-3.5-flash-lite');
-    expect(seen.headers?.['x-goog-api-key']).toBe('test-key');
-    expect(seen.body).toMatchObject({
-      systemInstruction: { parts: [{ text: FORMAT_SYSTEM }] },
-      contents: [{ role: 'user', parts: [{ text: '嗯那个我想做一个就是说一个三十秒的短片啊' }] }],
-      generationConfig: { temperature: 0, thinkingConfig: { thinkingLevel: 'minimal' } },
+    expect(seen.url).toBe('/v1/chat/completions');
+    expect(CLEAN_MODEL).toBe('gpt-6-luna');
+    expect(seen.headers?.authorization).toBe('Bearer test-key');
+    expect(seen.body).toEqual({
+      model: 'gpt-6-luna',
+      messages: [
+        { role: 'system', content: FORMAT_SYSTEM },
+        { role: 'user', content: '嗯那个我想做一个就是说一个三十秒的短片啊' },
+      ],
+      reasoning_effort: 'none',
+      temperature: 0,
+      max_completion_tokens: 1024,
     });
     expect(FORMAT_SYSTEM).toContain('keep only the corrected version');
+  });
+
+  it('cleans the text of every speech service the same way', async () => {
+    const { endpoint, seen } = await serve(echo);
+    const { segment } = cleanup(endpoint);
+    for (const provider of ['doubao', 'doubao-ime', 'wetype', 'gemini']) expect(await segment('word0 word1', { provider, languages: ['zh-CN'] })).toBe('WORD0 WORD1');
+    expect(seen.requests.filter((r) => r.method === 'POST')).toHaveLength(4);
   });
 
   it('fails on an HTTP error, a cut-off answer or an empty answer, so the relay sends the raw text', async () => {
     const replies = [
       { status: 500, json: { error: { message: 'busy' } } },
-      { status: 200, json: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '我想' }] } }] } },
-      { status: 200, json: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '  ' }] } }] } },
+      { status: 200, json: answer('我想', 'length') },
+      { status: 200, json: answer('  ') },
     ];
     let n = 0;
     const { endpoint } = await serve(() => replies[n++]!);
-    const format = geminiFormatter({ apiKey: 'k', endpoint });
-    for (let k = 0; k < replies.length; k++) await expect(format('嗯我想做一个短片', ctx)).rejects.toThrow();
+    const { segment } = cleanup(endpoint);
+    for (let k = 0; k < replies.length; k++) await expect(segment('嗯我想做一个短片', ctx)).rejects.toThrow();
   });
 
   it('stops the request when the relay aborts it', async () => {
@@ -247,42 +261,42 @@ describe('geminiFormatter', () => {
     server!.removeAllListeners('request');
     server!.on('request', () => undefined);
     const controller = new AbortController();
-    const pending = geminiFormatter({ apiKey: 'k', endpoint })('嗯', { ...ctx, signal: controller.signal });
+    const pending = cleanup(endpoint).segment('嗯', { ...ctx, signal: controller.signal });
     setTimeout(() => controller.abort(), 20);
     await expect(pending).rejects.toThrow();
   });
 
-  it('warm-up GETs the model with the key, and the first clean-up reuses that connection', async () => {
+  it('warm-up GETs the model with the key, whatever service leads, and the first clean-up reuses that connection', async () => {
     const { endpoint, seen } = await serve(echo);
-    const format = geminiFormatter({ apiKey: 'test-key', endpoint });
-    expect(format.warm!(warmContext)).toBeUndefined();
+    const { segment } = cleanup(endpoint);
+    expect(segment.warm!(warmContext)).toBeUndefined();
     await until(() => seen.requests.length === 1);
     await wait(20);
-    expect(await format('word0 word1 word2', ctx)).toBe('WORD0 WORD1 WORD2');
+    expect(await segment('word0 word1 word2', ctx)).toBe('WORD0 WORD1 WORD2');
     expect(seen.requests.map((r) => [r.method, r.url, r.key])).toEqual([
-      ['GET', `/v1beta/models/${GEMINI_FORMAT_MODEL}`, 'test-key'],
-      ['POST', `/v1beta/models/${GEMINI_FORMAT_MODEL}:generateContent`, 'test-key'],
+      ['GET', `/v1/models/${CLEAN_MODEL}`, 'Bearer test-key'],
+      ['POST', '/v1/chat/completions', 'Bearer test-key'],
     ]);
     expect(seen.requests[1]!.port).toBe(seen.requests[0]!.port);
   });
 
   it('warm-up runs at most once while one is in flight', async () => {
     const { endpoint, seen } = await serve(() => ({ status: 200, json: {}, delayMs: 200 }));
-    const format = geminiFormatter({ apiKey: 'k', endpoint, warmEveryMs: 0 });
-    format.warm!(warmContext);
-    format.warm!(warmContext);
-    format.warm!(warmContext);
+    const { segment } = cleanup(endpoint, 0);
+    segment.warm!(warmContext);
+    segment.warm!(warmContext);
+    segment.warm!(warmContext);
     await wait(120);
     expect(seen.requests).toHaveLength(1);
     await wait(250);
-    format.warm!(warmContext);
+    segment.warm!(warmContext);
     await until(() => seen.requests.length === 2);
   });
 
   it('warm-up runs at most once per warmEveryMs (default 30 s), and a recent clean-up counts as warm', async () => {
     expect(DEFAULT_WARM_EVERY_MS).toBe(30_000);
     const { endpoint, seen } = await serve(echo);
-    const fresh = geminiFormatter({ apiKey: 'k', endpoint });
+    const fresh = cleanup(endpoint).segment;
     fresh.warm!(warmContext);
     await until(() => seen.requests.length === 1);
     await wait(50);
@@ -290,13 +304,13 @@ describe('geminiFormatter', () => {
     await wait(50);
     expect(seen.requests).toHaveLength(1);
 
-    const used = geminiFormatter({ apiKey: 'k', endpoint });
+    const used = cleanup(endpoint).segment;
     await used('word0 word1', ctx);
     used.warm!(warmContext);
     await wait(50);
     expect(seen.requests.map((r) => r.method)).toEqual(['GET', 'POST']);
 
-    const short = geminiFormatter({ apiKey: 'k', endpoint, warmEveryMs: 150 });
+    const short = cleanup(endpoint, 150).segment;
     short.warm!(warmContext);
     await until(() => seen.requests.length === 3);
     await wait(250);
@@ -309,14 +323,33 @@ describe('geminiFormatter', () => {
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
     const port = (closed.address() as AddressInfo).port;
     await new Promise<void>((resolve) => closed.close(() => resolve()));
-    const refused = geminiFormatter({ apiKey: 'k', endpoint: `http://127.0.0.1:${port}/v1beta` });
+    const refused = cleanup(`http://127.0.0.1:${port}/v1`).segment;
     expect(() => refused.warm!(warmContext)).not.toThrow();
 
     const { endpoint, seen } = await serve(() => ({ status: 500, json: { error: { message: 'busy' } } }));
-    const failing = geminiFormatter({ apiKey: 'k', endpoint });
+    const failing = cleanup(endpoint).segment;
     expect(() => failing.warm!(warmContext)).not.toThrow();
     await until(() => seen.requests.length === 1);
     await wait(100);
+  });
+
+  it('tidy uses the same model with the long-text prompt and an output budget for the whole transcript', async () => {
+    const said = '嗯第一场日外景老城区的天台上阿明靠着栏杆抽烟远处传来火车的声音他回头看了一眼楼梯口';
+    const tidied = '第一场，日，外景。老城区的天台上，阿明靠着栏杆抽烟，远处传来火车的声音。他回头看了一眼楼梯口。';
+    const { endpoint, seen } = await serve(() => ({ status: 200, json: answer(tidied) }));
+    const usage: unknown[] = [];
+    expect(await cleanup(endpoint).tidy({ text: said, surface: 'screenplay' }, (u) => usage.push(u))).toEqual({ markdown: tidied, tidied: true });
+    const body = seen.body as { model: string; messages: { content: string }[]; max_completion_tokens: number };
+    expect(body.model).toBe('gpt-6-luna');
+    expect(body.messages[0]!.content).toContain('screenplay');
+    expect(body.messages[1]!.content).toBe(said);
+    expect(body.max_completion_tokens).toBe(Math.ceil(said.length * 1.5) + 256);
+    expect(usage).toEqual([{ input: 170, output: 12 }]);
+  });
+
+  it('tidy returns the text unchanged when the model fails', async () => {
+    const { endpoint } = await serve(() => ({ status: 500, json: {} }));
+    expect(await cleanup(endpoint).tidy({ text: '嗯你好' })).toEqual({ markdown: '嗯你好', tidied: false });
   });
 
   it('a session warms the formatter once when it starts, right after ready and before any commit', async () => {
@@ -354,9 +387,9 @@ describe('geminiFormatter', () => {
     expect(h.events.at(-1)?.type).toBe('done');
   });
 
-  it('with geminiFormatter the session warms first and then cleans; without format it calls nothing', async () => {
+  it('with voiceCleanup the session warms first and then cleans; without format it calls nothing', async () => {
     const { endpoint, seen } = await serve(echo);
-    const format = geminiFormatter({ apiKey: 'k', endpoint, warmEveryMs: 0 });
+    const { segment } = cleanup(endpoint, 0);
 
     const events: ServerEvent[] = [];
     let closed = false;
@@ -366,7 +399,7 @@ describe('geminiFormatter', () => {
     await until(() => closed);
     expect(seen.requests).toHaveLength(0);
 
-    const h = harness(format);
+    const h = harness(segment);
     await until(() => seen.requests.length === 1);
     speak(h.session, 1);
     h.session.finish();
