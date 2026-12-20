@@ -315,3 +315,7 @@ cd android && ./gradlew :voiceinput:testDebugUnitTest
 ```
 
 Automated tests use synthetic PCM. They never open a microphone.
+
+## License
+
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)

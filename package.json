@@ -2,7 +2,7 @@
   "name": "@nomoat/voice-input",
   "version": "0.1.0",
   "description": "Streaming voice input: one wire protocol, a Node relay with segmented provider failover, and clients for Web, Swift and Kotlin.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "sideEffects": false,
   "files": [
