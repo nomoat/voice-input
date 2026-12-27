@@ -1,4 +1,4 @@
-export { VoiceSession, frameLevel } from './session.js';
+export { VoiceEndpointError, VoiceSession, frameLevel } from './session.js';
 export { MemoryVoiceStore } from './store.js';
 export { VoiceStandby, sharedVoiceStandby, closeVoiceStandby } from './standby.js';
 export { summarize, contiguous, committedText, expired } from './journal.js';

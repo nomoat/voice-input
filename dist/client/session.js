@@ -1,6 +1,14 @@
 import { FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, MAX_SESSION_MS, PROTOCOL_VERSION, SEND_WINDOW_MS, parseServerEvent } from '../protocol.js';
 import { displayText } from '../text.js';
 import { committedText, contiguous, summarize } from './journal.js';
+/** Throw from a ticket callback for a definitive host response. Other errors retry offline. */
+export class VoiceEndpointError extends Error {
+    kind;
+    constructor(kind) {
+        super(kind);
+        this.kind = kind;
+    }
+}
 const WINDOW_FRAMES = SEND_WINDOW_MS / FRAME_MS;
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000, 10_000];
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -305,9 +313,16 @@ export class VoiceSession {
         try {
             token = await this.options.token?.();
         }
-        catch {
-            if (!this.isOver() && !this.ws)
-                this.dropped();
+        catch (error) {
+            if (this.isOver() || this.ws)
+                return;
+            if (error instanceof VoiceEndpointError) {
+                if (error.kind === 'refused')
+                    return this.fail('rejected');
+                if (++this.unauthorized >= 3)
+                    return this.fail('unauthorized');
+            }
+            this.dropped();
             return;
         }
         if (this.isOver() || this.ws)

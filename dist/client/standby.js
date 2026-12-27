@@ -1,4 +1,5 @@
 import { PROTOCOL_VERSION, parseServerEvent } from '../protocol.js';
+import { VoiceEndpointError } from './session.js';
 const BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000, 60_000];
 const AUTH_TIMEOUT_MS = 10_000;
 const OPEN = 1;
@@ -134,9 +135,12 @@ export class VoiceStandby {
         try {
             token = await this.options.token?.();
         }
-        catch {
-            if (generation === this.generation)
-                this.failed();
+        catch (error) {
+            if (generation !== this.generation)
+                return;
+            if (error instanceof VoiceEndpointError)
+                this.refused = true;
+            this.failed();
             return;
         }
         if (generation !== this.generation)

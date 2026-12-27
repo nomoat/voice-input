@@ -10,6 +10,13 @@ export type VoiceMode = 'undecided' | 'hold' | 'handsFree' | 'restore';
 export type VoiceFailure = 'microphone' | 'unauthorized' | 'rejected';
 export type VoiceStop = 'limit' | 'silence' | 'interrupted';
 
+/** Throw from a ticket callback for a definitive host response. Other errors retry offline. */
+export class VoiceEndpointError extends Error {
+  constructor(readonly kind: 'unauthorized' | 'refused') {
+    super(kind);
+  }
+}
+
 export interface VoiceState {
   phase: VoicePhase;
   connection: VoiceConnection;
@@ -374,8 +381,13 @@ export class VoiceSession {
     let token: string | undefined;
     try {
       token = await this.options.token?.();
-    } catch {
-      if (!this.isOver() && !this.ws) this.dropped();
+    } catch (error) {
+      if (this.isOver() || this.ws) return;
+      if (error instanceof VoiceEndpointError) {
+        if (error.kind === 'refused') return this.fail('rejected');
+        if (++this.unauthorized >= 3) return this.fail('unauthorized');
+      }
+      this.dropped();
       return;
     }
     if (this.isOver() || this.ws) return;

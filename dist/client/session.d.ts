@@ -5,6 +5,11 @@ export type VoiceConnection = 'connecting' | 'online' | 'offline';
 export type VoiceMode = 'undecided' | 'hold' | 'handsFree' | 'restore';
 export type VoiceFailure = 'microphone' | 'unauthorized' | 'rejected';
 export type VoiceStop = 'limit' | 'silence' | 'interrupted';
+/** Throw from a ticket callback for a definitive host response. Other errors retry offline. */
+export declare class VoiceEndpointError extends Error {
+    readonly kind: 'unauthorized' | 'refused';
+    constructor(kind: 'unauthorized' | 'refused');
+}
 export interface VoiceState {
     phase: VoicePhase;
     connection: VoiceConnection;

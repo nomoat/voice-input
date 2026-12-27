@@ -1,4 +1,4 @@
-import type { SocketLike } from './session.js';
+import { type SocketLike } from './session.js';
 export interface VoiceStandbyOptions {
     url: string;
     token?: () => Promise<string | undefined> | string | undefined;

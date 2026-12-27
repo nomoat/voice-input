@@ -160,6 +160,10 @@ import { VoiceButton, chineseVoiceStrings } from '@nomoat/voice-input/react';
 page is visible (closed 30 s after the page is hidden or the last button
 unmounts). Call `closeVoiceStandby()` on sign-out.
 
+A ticket callback can throw `new VoiceEndpointError('unauthorized')`
+when signed out, or `new VoiceEndpointError('refused')` for a refusal.
+Import it from `@nomoat/voice-input/client`. Other exceptions retry offline.
+
 With `hotkeys`, Space and `/` work while no text field or control has the
 focus: hold Space to talk, tap Space for hands-free, press `/` to type.
 

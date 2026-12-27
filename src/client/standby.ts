@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, parseServerEvent } from '../protocol.js';
-import type { SocketLike } from './session.js';
+import { VoiceEndpointError, type SocketLike } from './session.js';
 
 export interface VoiceStandbyOptions {
   url: string;
@@ -147,8 +147,10 @@ export class VoiceStandby {
     let token: string | undefined;
     try {
       token = await this.options.token?.();
-    } catch {
-      if (generation === this.generation) this.failed();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      if (error instanceof VoiceEndpointError) this.refused = true;
+      this.failed();
       return;
     }
     if (generation !== this.generation) return;
