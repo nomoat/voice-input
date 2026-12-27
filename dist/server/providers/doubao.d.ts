@@ -30,7 +30,6 @@ export declare class DoubaoAsrProvider extends EventEmitter implements SpeechPro
     private closed;
     private finishing;
     private bytes;
-    private lastText;
     constructor(apiKey: string | undefined, deviceId: string, options?: Omit<DoubaoAsrOptions, 'apiKey'>);
     start(): void;
     private send;

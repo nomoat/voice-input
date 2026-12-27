@@ -148,7 +148,8 @@ export class VoiceStandby {
     try {
       token = await this.options.token?.();
     } catch {
-      token = undefined;
+      if (generation === this.generation) this.failed();
+      return;
     }
     if (generation !== this.generation) return;
     if (!this.wanted()) {

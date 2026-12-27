@@ -95,12 +95,26 @@ describe('RelaySession', () => {
     expect(commits(h.events)).toEqual([{ type: 'commit', seg: 0, text: '', startMs: 0, endMs: 800 }]);
   });
 
-  it('commits the latest text when a provider never sends its final result', async () => {
-    const h = harness([fakeProvider('slow', { neverFinish: true }, { finishMs: 50 })]);
+  it('replays the whole segment after a finish timeout and commits only the replacement', async () => {
+    const backup = fakeProvider('backup');
+    const h = harness([fakeProvider('slow', { neverFinish: true, text: () => 'partial' }, { finishMs: 50 }), backup]);
     for (let n = 0; n < 5; n++) h.session.audio(fakeFrame(n));
     h.session.finish();
     await until(() => h.closed());
+    expect(backup.created[0]?.frames).toEqual([0, 1, 2, 3, 4]);
+    expect(commits(h.events)).toHaveLength(1);
     expect(words(h.events)).toEqual(['f0', 'f1', 'f2', 'f3', 'f4']);
+    expect(h.events.at(-1)).toEqual({ type: 'done', nextSeg: 1 });
+  });
+
+  it('leaves voiced frames recoverable if a stalled service and its backup have no final words', async () => {
+    const h = harness([fakeProvider('slow', { neverFinish: true }, { finishMs: 50 }), fakeProvider('blank', { text: () => ' ' })]);
+    h.session.audio(fakeFrame(0));
+    h.session.finish();
+    await until(() => h.closed());
+    expect(commits(h.events)).toEqual([]);
+    expect(h.events.some((e) => e.type === 'done')).toBe(false);
+    expect(h.events.at(-1)).toEqual({ type: 'error', code: 'providers_unavailable', retryable: false });
   });
 
   it('holds acknowledgements while too many segments wait for final text', async () => {

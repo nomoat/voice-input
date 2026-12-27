@@ -78,7 +78,6 @@ export class DoubaoAsrProvider extends EventEmitter implements SpeechProvider {
   private closed = false;
   private finishing = false;
   private bytes = 0;
-  private lastText = '';
 
   constructor(private apiKey: string | undefined, private readonly deviceId: string, private readonly options: Omit<DoubaoAsrOptions, 'apiKey'> = {}) {
     super();
@@ -124,8 +123,7 @@ export class DoubaoAsrProvider extends EventEmitter implements SpeechProvider {
           this.fail(`Doubao error ${response.error.code}`);
           return;
         }
-        if (response.text) this.lastText = response.text;
-        if (response.text || response.last) this.emit('transcript', { text: this.lastText, final: response.last });
+        if (response.text || response.last) this.emit('transcript', { text: response.text ?? '', final: response.last });
         if (response.last && !this.closed) {
           this.close();
           this.emit('done');
@@ -180,7 +178,6 @@ export class DoubaoAsrProvider extends EventEmitter implements SpeechProvider {
     this.closed = true;
     this.ws?.terminate();
     this.apiKey = undefined;
-    this.lastText = '';
   }
 }
 

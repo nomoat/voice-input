@@ -40,25 +40,33 @@ const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000));
 export function VoiceRecovery({ target, url, token, store = defaultVoiceStore(), strings = englishVoiceStrings, onText, className, Button }: VoiceRecoveryProps) {
   const { items, refresh } = useVoiceRecovery(target, store);
   const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ session: string; message: string } | null>(null);
   const item = items[0];
   if (!item) return null;
 
   const restore = async () => {
+    if (busy) return;
     setBusy(item.session);
+    setFailure(null);
     try {
       let text = item.tidy ?? item.text;
       if (item.status === 'unfinished') {
         const session = await VoiceSession.restore(item.session, { url, store, ...(token ? { token } : {}) });
         const result = await session?.result;
-        if (!result) return;
+        if (!result) {
+          setFailure({ session: item.session, message: session?.state.failure === 'unauthorized' ? strings.signInAgain : strings.rejected });
+          return;
+        }
         text = result.text;
       }
       if (!text.trim()) return;
       await onText(text, { raw: item.text || text, tidied: Boolean(item.tidy), session: item.session, mode: 'restore' });
       await markInserted(store, item.session);
+    } catch {
+      setFailure({ session: item.session, message: strings.rejected });
     } finally {
+      await refresh();
       setBusy(null);
-      void refresh();
     }
   };
 
@@ -75,6 +83,7 @@ export function VoiceRecovery({ target, url, token, store = defaultVoiceStore(),
     <div role="status" data-voice-recovery="" className={className} style={className ? undefined : { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', border: '1px solid var(--voice-border, rgba(127,127,127,0.28))', borderRadius: 12, fontSize: 13 }}>
       <span style={{ flex: 1, minWidth: 0 }}>
         <strong style={{ fontWeight: 600 }}>{strings.unfinished(minutes(item.durationMs))}</strong>
+        {failure?.session === item.session ? <span style={{ display: 'block' }}>{failure.message}</span> : null}
         {preview ? <span style={{ display: 'block', color: 'var(--voice-muted, GrayText)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{preview}</span> : null}
       </span>
       {action(busy ? strings.finishing : item.status === 'complete' ? strings.insert : strings.restore, () => void restore(), true)}

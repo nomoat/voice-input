@@ -64,6 +64,8 @@ export class RelaySession {
         if (!this.current)
             this.current = this.newSegment();
         this.current.append(data, state.voice);
+        if (this.closed)
+            return;
         this.frame++;
         this.stats.frames++;
         const length = (this.frame - this.current.startFrame) * FRAME_MS;
@@ -151,7 +153,7 @@ export class RelaySession {
                 this.ack(true);
             this.checkDone();
         });
-        segment.on('failed', () => this.fail('providers_unavailable', true));
+        segment.on('failed', ({ retryable }) => this.fail('providers_unavailable', retryable));
         return segment;
     }
     clean(text, provider) {

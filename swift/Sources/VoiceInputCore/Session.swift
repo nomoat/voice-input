@@ -260,9 +260,10 @@ public final class VoiceSession {
         }
         let frameMs = VoiceProtocol.frameMs
         let from = summary.contiguousEndMs / frameMs
-        let stored = (try? await options.store.frameEnd(id)) ?? 0
+        guard let stored = try? await options.store.frameEnd(id) else { return nil }
         let end = max(from, stored, (summary.finishEndMs ?? 0) / frameMs)
         let spooled = end > from ? ((try? await options.store.getFrames(id, from: from, to: end)) ?? []) : []
+        guard summary.completedAt != nil || spooled.count == end - from else { return nil }
         for (i, frame) in spooled.enumerated() { session.frames[from + i] = frame }
         let available = from + spooled.count
         session.recorded = available
@@ -587,6 +588,7 @@ public final class VoiceSession {
             connectTimer = nil
             ready = true
             confirmed = true
+            unauthorized = 0
             attempt = 0
             if !warm { options.standby?.poke() }
             update {

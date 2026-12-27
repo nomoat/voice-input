@@ -298,6 +298,13 @@ another app has audio focus, and keeps recording in the background through
 foreground service of type `microphone` that the library manifest declares;
 if Android refuses to start it, the session finishes instead.
 
+On Android, omit the token provider for a relay that accepts anonymous connections.
+If a configured provider throws or returns a blank or missing ticket, the client
+waits and retries without opening an unauthenticated socket. Throw
+`VoiceEndpointError(VoiceEndpointError.Kind.Unauthorized)` for a signed-out
+account or `VoiceEndpointError(VoiceEndpointError.Kind.Refused)` for a refusal.
+Recovery banners show the same failure messages as live dictation.
+
 The session takes its `CoroutineScope` and clock from `VoiceSessionOptions`, so
 tests run it on a `TestScope` with virtual time. `src/test` runs
 `conformance/*.json` (text, gestures and every session scenario) on the JVM. A

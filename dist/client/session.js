@@ -131,6 +131,8 @@ export class VoiceSession {
         const stored = await options.store.frameEnd(id);
         const end = Math.max(from, stored, (summary.finishEndMs ?? 0) / FRAME_MS);
         const frames = end > from ? await options.store.getFrames(id, from, end) : [];
+        if (summary.completedAt === undefined && frames.length !== end - from)
+            return null;
         frames.forEach((f, i) => session.frames.set(from + i, f));
         const available = from + frames.length;
         session.recorded = available;
@@ -304,7 +306,9 @@ export class VoiceSession {
             token = await this.options.token?.();
         }
         catch {
-            token = undefined;
+            if (!this.isOver() && !this.ws)
+                this.dropped();
+            return;
         }
         if (this.isOver() || this.ws)
             return;
@@ -390,6 +394,7 @@ export class VoiceSession {
                 clearTimeout(this.connectTimer);
                 this.ready = true;
                 this.confirmed = true;
+                this.unauthorized = 0;
                 this.attempt = 0;
                 if (!this.warm)
                     this.options.standby?.poke();

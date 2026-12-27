@@ -14,7 +14,7 @@ export class Segment extends EventEmitter {
     finishSent = false;
     timer;
     pumpTimer;
-    lastText = '';
+    incomplete = false;
     lastLength = 0;
     heard = false;
     constructor(options) {
@@ -68,7 +68,7 @@ export class Segment extends EventEmitter {
         const spec = this.options.providers[this.attempt];
         if (!spec) {
             this.close();
-            this.emit('failed');
+            this.emit('failed', { retryable: !this.incomplete });
             return;
         }
         let provider;
@@ -83,7 +83,9 @@ export class Segment extends EventEmitter {
         this.options.onProvider?.(spec.name, this.attempt);
         const began = Date.now();
         const attempt = this.attempt;
-        const current = () => !this.settled && this.provider === provider;
+        // A final belongs only to this attempt, after it received the entire segment.
+        let finalText = '';
+        const current = () => !this.settled && this.attempt === attempt && this.provider === provider;
         provider.on('error', () => {
             if (current())
                 this.next();
@@ -92,6 +94,7 @@ export class Segment extends EventEmitter {
             if (!current() || this.providerReady)
                 return;
             clearTimeout(this.timer);
+            this.timer = undefined;
             this.providerReady = true;
             this.options.onConnected?.(Date.now() - began, attempt);
             this.pump();
@@ -99,16 +102,20 @@ export class Segment extends EventEmitter {
         provider.on('transcript', (result) => {
             if (!current())
                 return;
+            finalText = this.finishSent && result.final ? result.text.trim() : '';
             if (this.attempt > 0 && !result.final && result.text.length < this.lastLength)
                 return;
             this.heard = true;
             this.lastLength = result.text.length;
-            this.lastText = result.text;
             this.emit('interim', result.text);
         });
         provider.on('done', () => {
-            if (current())
-                this.commit(this.lastText);
+            if (!current())
+                return;
+            if (finalText)
+                this.commit(finalText);
+            else
+                this.retryIncomplete();
         });
         this.timer = setTimeout(() => {
             if (current())
@@ -118,8 +125,14 @@ export class Segment extends EventEmitter {
             provider.start();
         }
         catch {
-            this.next();
+            if (current())
+                this.next();
         }
+    }
+    retryIncomplete() {
+        // Do not let automatic reconnect replay the same unrecognizable audio forever.
+        this.incomplete = true;
+        this.next();
     }
     pump() {
         const provider = this.provider;
@@ -134,18 +147,20 @@ export class Segment extends EventEmitter {
                 if (this.provider !== provider || this.settled)
                     return;
             }
+            if (this.ended && !this.finishSent && !this.timer) {
+                // Include a stalled write queue in the deadline.
+                const spec = this.options.providers[this.attempt];
+                this.timer = setTimeout(() => {
+                    if (this.provider === provider && !this.settled)
+                        this.retryIncomplete();
+                }, spec?.finishMs ?? 8_000);
+            }
             if (this.cursor < this.frames.length) {
                 this.pumpTimer = setTimeout(() => this.pump(), 5);
                 return;
             }
             if (this.ended && !this.finishSent) {
                 this.finishSent = true;
-                const spec = this.options.providers[this.attempt];
-                this.timer = setTimeout(() => {
-                    if (this.provider !== provider || this.settled)
-                        return;
-                    this.commit(this.lastText);
-                }, spec?.finishMs ?? 8_000);
                 provider.finish();
             }
         }

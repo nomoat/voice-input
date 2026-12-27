@@ -24,7 +24,7 @@ export declare class Segment extends EventEmitter {
     private finishSent;
     private timer;
     private pumpTimer;
-    private lastText;
+    private incomplete;
     private lastLength;
     private heard;
     constructor(options: SegmentOptions);
@@ -34,6 +34,7 @@ export declare class Segment extends EventEmitter {
     end(): void;
     close(): void;
     private next;
+    private retryIncomplete;
     private pump;
     private commit;
     private disconnect;

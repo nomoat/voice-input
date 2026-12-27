@@ -85,11 +85,16 @@ service session:
 - A segment with no voice at all (RMS below 200 in every frame) commits empty
   text without a speech service.
 
-Each segment tries the speech services in order. On a connection error,
-disconnect or connect timeout, the relay replays that segment's audio (at most
-60 s) to the next service. If a service never sends its final result, the
-latest text commits after the service's finish timeout. If every service
-fails, the session ends with `providers_unavailable` (retryable).
+For voiced audio the relay accepts only a nonblank final transcript after
+sending the last frame and requesting finish, followed by the same service's
+`done`. A timeout, early end, missing final, or connection failure replays the
+whole segment (at most 60 s) to the next service with the same segment number.
+Interim text never becomes a commit on timeout.
+
+If every service fails, the relay sends `providers_unavailable` without a
+commit for that segment or a session `done`. Connection failures are retryable.
+After incomplete recognition, the client keeps the recording for manual
+recovery (`retryable: false`) to avoid replaying the same audio indefinitely.
 
 ## Segment clean-up (server)
 

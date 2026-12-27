@@ -12,6 +12,7 @@ public struct VoiceRecoveryBanner: View {
 
     @State private var items: [StoredDictation] = []
     @State private var busy: String?
+    @State private var failure: (session: String, message: String)?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -96,6 +97,9 @@ public struct VoiceRecoveryBanner: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(strings.unfinished(voiceMinutes(item.durationMs))).fontWeight(.semibold)
                 .fixedSize(horizontal: false, vertical: wraps)
+            if let failure, failure.session == item.session {
+                Text(failure.message).fixedSize(horizontal: false, vertical: true)
+            }
             if !preview.isEmpty {
                 Text(preview).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
@@ -117,7 +121,9 @@ public struct VoiceRecoveryBanner: View {
     }
 
     private func restore(_ item: StoredDictation) async {
+        guard busy == nil else { return }
         busy = item.session
+        failure = nil
         defer {
             busy = nil
             Task { await refresh() }
@@ -130,7 +136,10 @@ public struct VoiceRecoveryBanner: View {
             } else {
                 session = await VoiceSession.restore(item.session, endpoint: endpoint, store: store, socket: socket)
             }
-            guard let result = await session?.result else { return }
+            guard let result = await session?.result else {
+                failure = (item.session, session?.state.failure == .unauthorized ? strings.signInAgain : strings.rejected)
+                return
+            }
             text = result.text
         }
         guard !VoiceInputController.isBlank(text) else { return }
@@ -138,7 +147,7 @@ public struct VoiceRecoveryBanner: View {
             try await onText(text, VoiceTextInfo(raw: item.text.isEmpty ? text : item.text, tidied: item.tidy != nil, session: item.session, mode: .restore))
             try await markInserted(store, session: item.session)
         } catch {
-            return
+            failure = (item.session, strings.rejected)
         }
     }
 
