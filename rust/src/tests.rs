@@ -81,7 +81,7 @@ fn profile(run: u128, execution: Execution) -> Profile {
 }
 
 fn open(p: Profile) -> (Session<HostAdapter>, Receiver<Command>) {
-    let (adapter, commands) = HostAdapter::channel(p.engine.clone());
+    let (adapter, commands) = HostAdapter::channel(&p, Ok(()));
     (Session::new(p, adapter, segmentation()).unwrap(), commands)
 }
 
@@ -130,7 +130,7 @@ fn rejected_block_is_safe_to_submit_again() {
 #[test]
 fn a_remote_worker_requires_its_own_grant_and_cancels_on_revocation() {
     let mut p = profile(2, Execution::Remote);
-    let (adapter, commands) = HostAdapter::channel(p.engine.clone());
+    let (adapter, commands) = HostAdapter::channel(&p, Ok(()));
     assert!(matches!(
         Session::new(p.clone(), adapter, segmentation()),
         Err(Error::NotPermitted)
@@ -544,4 +544,20 @@ fn a_burst_combines_prior_chapters_but_counts_only_fresh_text() {
     assert_eq!(input.trigger, Trigger::Burst);
     assert_eq!(input.fresh_units, 4000);
     assert_eq!(input.fresh_text(), text);
+}
+
+#[test]
+fn missing_assets_block_handoff_before_audio_is_queued() {
+    let p = profile(10, Execution::Embedded);
+    let (adapter, commands) = HostAdapter::channel(&p, Err(Unavailable::MissingModel));
+    assert_eq!(adapter.availability("zh"), Err(Unavailable::MissingModel));
+    assert_eq!(
+        adapter.availability("es"),
+        Err(Unavailable::UnsupportedLanguage)
+    );
+    assert!(matches!(
+        Session::new(p, adapter, segmentation()),
+        Err(Error::Unavailable(Unavailable::MissingModel))
+    ));
+    assert!(commands.try_recv().is_err());
 }

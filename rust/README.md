@@ -26,6 +26,14 @@ as such when its backing model is unknown.
 | `Remote` | Authenticate an authorized cloud or self-hosted service. Route only the approved window. |
 | `Recorded` | Feed earlier answers locally. Keep the original provenance separately. |
 
+Every recognizer must implement `availability(language)`. Probe each option before
+presenting the choice. Show the specific reason for a blocked engine. Checking,
+unsupported languages, missing or invalid assets and denied permissions have distinct
+codes. Probing must never trigger a download, permission prompt or transcription.
+Refresh platform capabilities on changes and before handing off audio. A session checks
+the pinned provider at open and again at dispatch. For channel adapters the host supplies
+the language-specific result and owns its freshness. Use a fresh session if it changes.
+
 Implement `Recognizer` directly or use `HostAdapter::channel` for a worker in another
 runtime. The worker receives `Command::Start(Request)` and `Command::Cancel(Attempt)`.
 The host forwards results through `Session::accept`. A native binding can expose these
@@ -33,7 +41,7 @@ commands and responses to Swift, Kotlin or a desktop worker. This crate ships th
 contract and channel adapter only.
 
 ```rust,ignore
-let (adapter, commands) = HostAdapter::channel(profile.engine.clone());
+let (adapter, commands) = HostAdapter::channel(&profile, availability);
 let mut session = Session::for_windows(profile, adapter, window.info().sequence)?;
 session.submit_window(&window)?;
 session.seal()?;

@@ -223,25 +223,56 @@ pub fn plan_delivery<'a>(
             },
         );
     }
-    let trigger = if stopped {
-        Trigger::Stop
-    } else if prefix.full {
-        Trigger::Capacity
-    } else if prefix.units >= policy.trigger_units {
-        Trigger::Size
-    } else if let Some(first) = prefix.oldest_ms {
-        let due = first.saturating_add(policy.delay_ms);
-        if now_ms < due {
-            return Ok(Delivery::WaitUntil(due));
+    Ok(
+        match policy.schedule(prefix.units, prefix.oldest_ms, prefix.full, stopped, now_ms)? {
+            Schedule::Idle => Delivery::Idle,
+            Schedule::WaitUntil(due) => Delivery::WaitUntil(due),
+            Schedule::Send(trigger) => Delivery::Append {
+                fresh: prefix.fresh,
+                trigger,
+            },
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Schedule {
+    Idle,
+    WaitUntil(u64),
+    Send(Trigger),
+}
+
+impl DeliveryPolicy {
+    /// Hosts with a durable queue can supply counters for its contiguous, nonempty
+    /// prefix without copying sensitive transcript text across a language boundary.
+    pub fn schedule(
+        self,
+        units: usize,
+        oldest_ms: Option<u64>,
+        full: bool,
+        stopped: bool,
+        now_ms: u64,
+    ) -> Result<Schedule, Error> {
+        if self.trigger_units == 0 || self.max_parts == 0 || self.max_units == 0 {
+            return Err(Error::InvalidConfig);
         }
-        Trigger::Deadline
-    } else {
-        return Ok(Delivery::Idle);
-    };
-    Ok(Delivery::Append {
-        fresh: prefix.fresh,
-        trigger,
-    })
+        let trigger = if stopped {
+            Trigger::Stop
+        } else if full || units >= self.max_units {
+            Trigger::Capacity
+        } else if units >= self.trigger_units {
+            Trigger::Size
+        } else if let Some(first) = oldest_ms {
+            let due = first.saturating_add(self.delay_ms);
+            if now_ms < due {
+                return Ok(Schedule::WaitUntil(due));
+            }
+            Trigger::Deadline
+        } else {
+            return Ok(Schedule::Idle);
+        };
+        Ok(Schedule::Send(trigger))
+    }
 }
 
 pub fn plan_summary<'a>(

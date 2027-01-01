@@ -89,7 +89,7 @@ pub fn replay(
     mut answer: impl FnMut(&Request) -> Response,
 ) -> Result<Run, Error> {
     let first = windows.first().ok_or(Error::InvalidRange)?.info().sequence;
-    let (adapter, commands) = HostAdapter::channel(profile.engine.clone());
+    let (adapter, commands) = HostAdapter::channel(&profile, Ok(()));
     let mut session = Session::for_windows(profile, adapter, first)?;
     let mut run = Run::default();
     for window in windows {

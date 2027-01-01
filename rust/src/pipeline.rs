@@ -46,8 +46,30 @@ pub struct Request {
     pub window: Window,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Unavailable {
+    Checking = 1,
+    NotAvailable = 2,
+    UnsupportedLanguage = 3,
+    MissingModel = 4,
+    Installing = 5,
+    InstallFailed = 6,
+    Cooling = 7,
+    PermissionRequired = 8,
+    Denied = 9,
+    Restricted = 10,
+    Offline = 11,
+    InvalidModel = 12,
+}
+
+pub type Availability = Result<(), Unavailable>;
+
 pub trait Recognizer {
     fn engine(&self) -> Engine;
+    /// Inspect cached capabilities for this language without starting work, prompting
+    /// for permissions, installing assets or sending any audio.
+    fn availability(&self, language: &str) -> Availability;
     /// Enqueue without blocking. Err means no worker received the request.
     /// After handoff, report failures or ambiguous outcomes through Response.
     fn start(&mut self, request: Request) -> Result<(), Error>;
@@ -57,6 +79,9 @@ pub trait Recognizer {
 impl<R: Recognizer + ?Sized> Recognizer for Box<R> {
     fn engine(&self) -> Engine {
         (**self).engine()
+    }
+    fn availability(&self, language: &str) -> Availability {
+        (**self).availability(language)
     }
     fn start(&mut self, request: Request) -> Result<(), Error> {
         (**self).start(request)
@@ -74,19 +99,40 @@ pub enum Command {
 /// Pull commands from a serial host worker. The host returns results via Session::accept.
 pub struct HostAdapter {
     engine: Engine,
+    language: String,
+    availability: Availability,
     sender: mpsc::Sender<Command>,
 }
 
 impl HostAdapter {
-    pub fn channel(engine: Engine) -> (Self, mpsc::Receiver<Command>) {
+    pub fn channel(
+        profile: &Profile,
+        availability: Availability,
+    ) -> (Self, mpsc::Receiver<Command>) {
         let (sender, receiver) = mpsc::channel();
-        (Self { engine, sender }, receiver)
+        (
+            Self {
+                engine: profile.engine.clone(),
+                language: profile.language.clone(),
+                availability,
+                sender,
+            },
+            receiver,
+        )
     }
 }
 
 impl Recognizer for HostAdapter {
     fn engine(&self) -> Engine {
         self.engine.clone()
+    }
+
+    fn availability(&self, language: &str) -> Availability {
+        if self.language == language {
+            self.availability
+        } else {
+            Err(Unavailable::UnsupportedLanguage)
+        }
     }
 
     fn start(&mut self, request: Request) -> Result<(), Error> {
@@ -159,11 +205,15 @@ impl Transcript {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
 pub enum Failure {
-    MissingModel,
-    UnsupportedLanguage,
-    Permission,
-    Provider,
+    MissingModel = 4,
+    UnsupportedLanguage = 3,
+    Permission = 9,
+    Provider = 20,
+    NoResult = 21,
+    TimedOut = 22,
+    InvalidAudio = 23,
 }
 
 pub enum Update {
@@ -267,6 +317,9 @@ impl<R: Recognizer> Session<R> {
         if provider.engine() != profile.engine {
             return Err(Error::WrongProvider);
         }
+        provider
+            .availability(&profile.language)
+            .map_err(Error::Unavailable)?;
         Ok(Self {
             profile,
             provider,
@@ -363,6 +416,9 @@ impl<R: Recognizer> Session<R> {
         if self.provider.engine() != self.profile.engine {
             return Err(Error::WrongProvider);
         }
+        self.provider
+            .availability(&self.profile.language)
+            .map_err(Error::Unavailable)?;
         self.attempts = self.attempts.checked_add(1).ok_or(Error::InvalidRange)?;
         let attempt = Attempt {
             job: JobId {
