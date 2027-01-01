@@ -1,0 +1,11 @@
+[package]
+name = "voice-input-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license-file = "../LICENSE"
+description = "Sample-aligned speech windows, recognition contracts and incremental text planning"
+publish = false
+
+[lib]
+path = "src/lib.rs"

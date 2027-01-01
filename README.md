@@ -19,6 +19,7 @@ Client ──voice/v1 (wss)──► your server: voice relay ──► Doubao �
 - [PROTOCOL.md](PROTOCOL.md): the wire protocol, segments, journal and resume.
 - [INTERACTION.md](INTERACTION.md): gestures, live panel, stops, recovery.
 - [conformance/](conformance/): scenarios every client must pass.
+- [Rust speech core](rust/README.md) for sample-aligned segmentation, interchangeable recognizers, replay and incremental text planning.
 
 ## Server (Node)
 
