@@ -27,3 +27,6 @@ pub enum Error {
     OutOfOrder,
     BudgetExceeded,
 }
+
+#[cfg(test)]
+mod tests;
