@@ -38,7 +38,8 @@ int32_t voice_core_seal(VoiceSession *session);
 // count == 0 means no request. Copy the samples before the next call on this handle.
 int32_t voice_core_next(VoiceSession *session, VoiceWindow *out);
 // A final result must match the active request. Only pass nonempty text on success.
-// After failure, close the session. No implicit retry or fallback is allowed.
+// VOICE_NO_RESULT marks this window missing and permits the next window.
+// Close on any other failure. No implicit retry or fallback is allowed.
 int32_t voice_core_resolve(VoiceSession *session, uint64_t sequence, const char *name,
                           const char *revision, int32_t status, const uint8_t *text, size_t length);
 // For a nonempty contiguous queue. UINT64_MAX means no text yet, 0 means send now.

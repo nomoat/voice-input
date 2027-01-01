@@ -227,6 +227,11 @@ pub unsafe extern "C" fn voice_core_resolve(
         owner.active = None;
         match event {
             Event::Committed(_) => Ok(()),
+            // An empty answer fails just this window. Keep later speech reachable
+            // even if the current window contains a long pause.
+            Event::Failed(attempt, Failure::NoResult) => {
+                owner.core.mark_missing(attempt).map(|_| ())
+            }
             Event::Failed(_, _) => {
                 owner.core.cancel();
                 Ok(())
