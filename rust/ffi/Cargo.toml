@@ -1,0 +1,18 @@
+[package]
+name = "voice-input-ffi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+voice-input-core = { path = ".." }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1

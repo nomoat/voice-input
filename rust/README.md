@@ -37,8 +37,9 @@ the language-specific result and owns its freshness. Use a fresh session if it c
 Implement `Recognizer` directly or use `HostAdapter::channel` for a worker in another
 runtime. The worker receives `Command::Start(Request)` and `Command::Cancel(Attempt)`.
 The host forwards results through `Session::accept`. A native binding can expose these
-commands and responses to Swift, Kotlin or a desktop worker. This crate ships the Rust
-contract and channel adapter only.
+commands and responses to Swift, Kotlin or a desktop worker. The companion static library in `ffi/` exposes a local-only C interface for serial
+workers. See `ffi/include/voice_core.h` for pointer lifetimes and fixed error codes.
+Check each return code, copy each window before calling back, and close on failure.
 
 ```rust,ignore
 let (adapter, commands) = HostAdapter::channel(&profile, availability);

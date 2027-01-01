@@ -1,0 +1,4 @@
+module CVoiceCore {
+    header "voice_core.h"
+    export *
+}
