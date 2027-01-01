@@ -6,6 +6,7 @@ mod pipeline;
 mod plan;
 
 pub mod evaluation;
+pub mod live;
 pub use audio::*;
 pub use pipeline::*;
 pub use plan::*;

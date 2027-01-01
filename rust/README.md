@@ -148,3 +148,23 @@ case-sensitive. Use `Accuracy::add` with an explicit, versioned normalization po
 other conventions. For a segmentation comparison, keep the original audio and model
 fixed, then score against the full recording separately. For summary comparisons,
 freeze the committed passages and their availability times instead.
+
+## Live recording
+
+Use one `live::Live` or `voice_live_open` handle per uninterrupted capture.
+Feed consecutive 10 to 40 ms blocks of 16 kHz mono signed 16-bit audio and
+a local speech probability in [0, 1]. Use None or -1 for energy detection.
+Keep the original audio including silence. All flags apply at the end of
+the current block. PREVIEW schedules a draft update every 320 ms.
+REFINE requests a full-context correction of the open sentence at a pause.
+A short pause can be followed by more speech. SEAL closes the current part
+at a longer pause or at 30 seconds and resets the detector for the next
+block. SPEAKING describes the current level with hysteresis.
+
+The host associates drafts with the current part, replaces them in memory,
+and uses only the sealed audio for persistent recognition and delivery.
+Flush the remaining audio on stop even if no flag was returned. A delayed
+preview cannot overwrite a committed part. Discard the handle on interruption.
+Each C handle needs one serial owner. Keep the sample buffer valid for the
+duration of push (1 to 1600 samples), then release the handle exactly once
+with `voice_live_close`.

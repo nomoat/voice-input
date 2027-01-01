@@ -268,3 +268,34 @@ pub extern "C" fn voice_core_due(
         _ => u64::MAX,
     }
 }
+
+#[no_mangle]
+pub extern "C" fn voice_live_open() -> *mut live::Live {
+    Box::into_raw(Box::<live::Live>::default())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn voice_live_push(
+    state: *mut live::Live,
+    samples: *const i16,
+    count: usize,
+    probability: f32,
+) -> u32 {
+    if samples.is_null() || count == 0 || count > MAX_BLOCK {
+        return 0;
+    }
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return 0;
+    };
+    state.push(
+        unsafe { slice::from_raw_parts(samples, count) },
+        Some(probability),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn voice_live_close(state: *mut live::Live) {
+    if !state.is_null() {
+        drop(unsafe { Box::from_raw(state) });
+    }
+}

@@ -19,6 +19,15 @@ enum {
     VOICE_WRONG_PROVIDER = 108, VOICE_MISMATCHED_INPUT = 109, VOICE_STALE = 110,
     VOICE_INVALID_RESULT = 111, VOICE_UNRESOLVED = 112, VOICE_ORDER = 113, VOICE_BUDGET = 114
 };
+typedef struct VoiceLive VoiceLive;
+enum {
+    VOICE_LIVE_PREVIEW = 1, VOICE_LIVE_REFINE = 2,
+    VOICE_LIVE_SEAL = 4, VOICE_LIVE_SPEAKING = 8
+};
+VoiceLive *voice_live_open(void);
+uint32_t voice_live_push(VoiceLive *state, const int16_t *samples, size_t count, float probability);
+void voice_live_close(VoiceLive *state);
+
 typedef struct VoiceSession VoiceSession;
 typedef struct {
     uint64_t sequence;
